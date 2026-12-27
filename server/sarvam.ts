@@ -1,0 +1,858 @@
+import crypto from 'node:crypto';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import type { Response } from 'express';
+import { db } from '../src/db/index.ts';
+import { sarvamUsage, translationCache, ttsCache } from '../src/db/schema.ts';
+import type { AuthRequest } from '../src/middleware/auth.ts';
+
+const SARVAM_TTS_URL = 'https://api.sarvam.ai/text-to-speech';
+const SARVAM_STT_URL = 'https://api.sarvam.ai/speech-to-text';
+const SARVAM_TRANSLATE_URL = 'https://api.sarvam.ai/translate';
+
+const MAX_TEXT_LENGTH = 500;
+const MAX_TRANSLATE_LENGTH = 2_000;
+const MAX_CACHE_ROWS = 200;
+const MAX_TRANSLATION_CACHE_ROWS = 500;
+const MAX_CACHE_AUDIO_BYTES = 2 * 1024 * 1024; // 2 MB cap per cached WAV
+export const MAX_STT_AUDIO_BYTES = 1_048_576; // 1 MB cap per 30s voice note
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 20;
+const UPSTREAM_TIMEOUT_MS = 15_000;
+const STT_TIMEOUT_MS = 25_000;
+const SPEAKER_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+export const ALLOWED_TTS_MODELS = new Set(['bulbul:v4-flash', 'bulbul:v3']);
+
+export const ALLOWED_LANGUAGE_CODES = new Set([
+  'en-IN',
+  'hi-IN',
+  'bn-IN',
+  'gu-IN',
+  'kn-IN',
+  'ml-IN',
+  'mr-IN',
+  'od-IN',
+  'pa-IN',
+  'ta-IN',
+  'te-IN',
+]);
+
+const DEFAULT_MODEL = 'bulbul:v4-flash';
+const DEFAULT_LANGUAGE_CODE = 'en-IN';
+export const FALLBACK_V4_SPEAKER = 'shubh_enhi_ads';
+const SPEAKER_PATTERN = /^[a-z0-9_]{2,64}$/i;
+
+// Odia uses tag "or" in bulbul:v4-flash persona IDs while its BCP-47 code is "od-IN".
+const LANG_TO_SPEAKER_TAG: Record<string, string> = {
+  'en-IN': 'en',
+  'hi-IN': 'hi',
+  'bn-IN': 'bn',
+  'gu-IN': 'gu',
+  'kn-IN': 'kn',
+  'ml-IN': 'ml',
+  'mr-IN': 'mr',
+  'od-IN': 'or',
+  'pa-IN': 'pa',
+  'ta-IN': 'ta',
+  'te-IN': 'te',
+};
+
+// Verified baseline defaults from docs.sarvam.ai. Languages without a confirmed
+// dedicated speaker fall back to Sarvam's multilingual default (shubh_enhi_ads),
+// and discoverV4Speakers() upgrades them from the live valid speaker list if available.
+const BASE_SPEAKER_BY_LANG: Record<string, string> = {
+  'en-IN': 'simran_en_customer',
+  'hi-IN': 'kavya_hi_conversational',
+  'bn-IN': FALLBACK_V4_SPEAKER,
+  'gu-IN': FALLBACK_V4_SPEAKER,
+  'kn-IN': FALLBACK_V4_SPEAKER,
+  'ml-IN': FALLBACK_V4_SPEAKER,
+  'mr-IN': FALLBACK_V4_SPEAKER,
+  'od-IN': FALLBACK_V4_SPEAKER,
+  'pa-IN': FALLBACK_V4_SPEAKER,
+  'ta-IN': FALLBACK_V4_SPEAKER,
+  'te-IN': FALLBACK_V4_SPEAKER,
+};
+
+const AUDIO_EXT_BY_MIME: Record<string, string> = {
+  'audio/webm': 'webm',
+  'audio/mp4': 'mp4',
+  'audio/x-m4a': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/ogg': 'ogg',
+  'audio/wav': 'wav',
+  'audio/aac': 'aac',
+};
+
+// Cached live bulbul:v4-flash speaker catalog (populated lazily from HTTP 400 validation lists).
+let cachedSpeakersByLang: Record<string, string> | null = null;
+let cachedValidSpeakers: Set<string> | null = null;
+let speakerCacheUpdatedAt = 0;
+
+// Per-user + per-IP sliding window rate limiter (keeps burst traffic bounded).
+const rateBuckets = new Map<string, number[]>();
+
+function utcDateKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getDailyLimit(): number {
+  const parsed = Number(process.env['SARVAM_DAILY_LIMIT']);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  return 200;
+}
+
+export function checkRateLimit(req: AuthRequest, res: Response): boolean {
+  const clientKey = req.user?.uid ? `u:${req.user.uid}` : `ip:${req.ip || 'unknown'}`;
+  const now = Date.now();
+  const recent = (rateBuckets.get(clientKey) ?? []).filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
+    rateBuckets.set(clientKey, recent);
+    res.setHeader('Retry-After', '60');
+    res.status(429).json({ error: 'Too many voice requests. Please wait a minute and try again.' });
+    return false;
+  }
+  recent.push(now);
+  rateBuckets.set(clientKey, recent);
+  if (rateBuckets.size > 1000) {
+    for (const [key, timestamps] of rateBuckets.entries()) {
+      const alive = timestamps.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS);
+      if (alive.length === 0) rateBuckets.delete(key);
+      else rateBuckets.set(key, alive);
+    }
+  }
+  return true;
+}
+
+function normalizeMimeType(raw: string): string {
+  return raw.split(';')[0]?.trim().toLowerCase() || '';
+}
+
+function buildCacheKey(model: string, languageCode: string, speaker: string, text: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${model}|${languageCode}|${speaker}|${text}`)
+    .digest('hex');
+}
+
+function buildTranslationCacheKey(sourceLang: string, targetLang: string, text: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`sarvam-translate:v1|${sourceLang}|${targetLang}|${text}`)
+    .digest('hex');
+}
+
+function extractValidSpeakersFromError(errorBody: string): string[] {
+  const matches = errorBody.match(/\b[a-z][a-z0-9]*_[a-z]{2,6}_[a-z0-9_]+\b/gi) ?? [];
+  const unique = new Set<string>();
+  for (const token of matches) {
+    const lower = token.toLowerCase();
+    // Skip common field/model names that accidentally contain underscores.
+    if (
+      lower.startsWith('language_') ||
+      lower.startsWith('target_') ||
+      lower.startsWith('source_') ||
+      lower.startsWith('request_') ||
+      lower.startsWith('api_') ||
+      lower.startsWith('audio_') ||
+      lower.startsWith('sample_')
+    ) {
+      continue;
+    }
+    unique.add(lower);
+  }
+  return [...unique];
+}
+
+function buildSpeakerMapFromCatalog(speakerIds: string[]): Record<string, string> {
+  const styleRank = (id: string): number => {
+    if (id.includes('conversational')) return 0;
+    if (id.includes('companion')) return 1;
+    if (id.includes('customer')) return 2;
+    if (id.includes('narration')) return 3;
+    if (id.includes('support')) return 4;
+    if (id.includes('ads')) return 6;
+    return 5;
+  };
+
+  const result: Record<string, string> = { ...BASE_SPEAKER_BY_LANG };
+  const validSet = new Set(speakerIds.map((s) => s.toLowerCase()));
+  const fallback = validSet.has(FALLBACK_V4_SPEAKER)
+    ? FALLBACK_V4_SPEAKER
+    : speakerIds[0] || FALLBACK_V4_SPEAKER;
+
+  for (const langCode of ALLOWED_LANGUAGE_CODES) {
+    const tag = LANG_TO_SPEAKER_TAG[langCode];
+    const candidates = speakerIds
+      .filter((id) => {
+        const parts = id.split('_');
+        return parts.length >= 3 && parts[1] === tag;
+      })
+      .sort((a, b) => styleRank(a) - styleRank(b));
+
+    if (candidates.length > 0) {
+      result[langCode] = candidates[0];
+    } else if (validSet.has(BASE_SPEAKER_BY_LANG[langCode])) {
+      result[langCode] = BASE_SPEAKER_BY_LANG[langCode];
+    } else {
+      result[langCode] = fallback;
+    }
+  }
+
+  cachedValidSpeakers = validSet;
+  cachedSpeakersByLang = result;
+  speakerCacheUpdatedAt = Date.now();
+  return result;
+}
+
+/**
+ * Discovers valid bulbul:v4-flash speakers from Sarvam's HTTP 400 validation
+ * response (zero audio synthesized, zero TTS quota used) and caches for 12h.
+ */
+async function discoverV4Speakers(): Promise<Record<string, string>> {
+  if (cachedSpeakersByLang && Date.now() - speakerCacheUpdatedAt < SPEAKER_CACHE_TTL_MS) {
+    return cachedSpeakersByLang;
+  }
+
+  const apiKey = process.env['SARVAM_API_KEY']?.trim();
+  if (!apiKey) {
+    return { ...BASE_SPEAKER_BY_LANG };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const probe = await fetch(SARVAM_TTS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-subscription-key': apiKey,
+      },
+      body: JSON.stringify({
+        text: 'ok',
+        model: DEFAULT_MODEL,
+        language_code: DEFAULT_LANGUAGE_CODE,
+        speaker: '__catalog_lookup__',
+      }),
+      signal: controller.signal,
+    });
+
+    if (probe.status === 400) {
+      const bodyText = await probe.text();
+      const found = extractValidSpeakersFromError(bodyText);
+      if (found.length >= 5) {
+        return buildSpeakerMapFromCatalog(found);
+      }
+    }
+  } catch {
+    // Best-effort discovery; fall back cleanly to BASE_SPEAKER_BY_LANG.
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  return cachedSpeakersByLang ?? { ...BASE_SPEAKER_BY_LANG };
+}
+
+export async function resolveSpeakerForLanguage(languageCode: string): Promise<string> {
+  const map = await discoverV4Speakers();
+  return map[languageCode] || BASE_SPEAKER_BY_LANG[languageCode] || FALLBACK_V4_SPEAKER;
+}
+
+export async function handleVoicesRequest(_req: AuthRequest, res: Response): Promise<void> {
+  const speakersByLanguage = await discoverV4Speakers();
+  res.json({
+    model: DEFAULT_MODEL,
+    fallbackSpeaker: FALLBACK_V4_SPEAKER,
+    speakersByLanguage,
+    dedicatedLanguages: [...ALLOWED_LANGUAGE_CODES].filter((code) => {
+      const tag = LANG_TO_SPEAKER_TAG[code];
+      const speaker = speakersByLanguage[code] || '';
+      return speaker.split('_')[1] === tag;
+    }),
+  });
+}
+
+async function getCachedTts(cacheKey: string): Promise<string | null> {
+  try {
+    const [row] = await db
+      .select({ audioBase64: ttsCache.audioBase64 })
+      .from(ttsCache)
+      .where(eq(ttsCache.cacheKey, cacheKey))
+      .limit(1);
+    if (!row) return null;
+    void db
+      .update(ttsCache)
+      .set({ lastAccessedAt: new Date() })
+      .where(eq(ttsCache.cacheKey, cacheKey))
+      .catch(() => {});
+    return row.audioBase64;
+  } catch (error) {
+    console.warn('[tts-cache] lookup failed:', error);
+    return null;
+  }
+}
+
+async function saveCachedTts(cacheKey: string, audioBase64: string): Promise<void> {
+  const byteSize = Buffer.byteLength(audioBase64, 'base64');
+  if (byteSize > MAX_CACHE_AUDIO_BYTES) return;
+  try {
+    await db
+      .insert(ttsCache)
+      .values({
+        cacheKey,
+        audioBase64,
+        mimeType: 'audio/wav',
+        byteSize,
+        lastAccessedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: ttsCache.cacheKey,
+        set: {
+          audioBase64,
+          byteSize,
+          lastAccessedAt: new Date(),
+        },
+      });
+
+    const oldest = await db
+      .select({ cacheKey: ttsCache.cacheKey })
+      .from(ttsCache)
+      .orderBy(asc(ttsCache.lastAccessedAt))
+      .offset(MAX_CACHE_ROWS)
+      .limit(20);
+    if (oldest.length > 0) {
+      await db.delete(ttsCache).where(
+        inArray(
+          ttsCache.cacheKey,
+          oldest.map((r) => r.cacheKey),
+        ),
+      );
+    }
+  } catch (error) {
+    console.warn('[tts-cache] persist failed:', error);
+  }
+}
+
+async function getCachedTranslation(cacheKey: string): Promise<string | null> {
+  try {
+    const [row] = await db
+      .select({ translatedText: translationCache.translatedText })
+      .from(translationCache)
+      .where(eq(translationCache.cacheKey, cacheKey))
+      .limit(1);
+    return row?.translatedText ?? null;
+  } catch (error) {
+    console.warn('[translate-cache] lookup failed:', error);
+    return null;
+  }
+}
+
+async function saveCachedTranslation(cacheKey: string, translatedText: string): Promise<void> {
+  try {
+    await db
+      .insert(translationCache)
+      .values({ cacheKey, translatedText })
+      .onConflictDoUpdate({
+        target: translationCache.cacheKey,
+        set: { translatedText },
+      });
+
+    const oldest = await db
+      .select({ cacheKey: translationCache.cacheKey })
+      .from(translationCache)
+      .orderBy(asc(translationCache.createdAt))
+      .offset(MAX_TRANSLATION_CACHE_ROWS)
+      .limit(30);
+    if (oldest.length > 0) {
+      await db.delete(translationCache).where(
+        inArray(
+          translationCache.cacheKey,
+          oldest.map((r) => r.cacheKey),
+        ),
+      );
+    }
+  } catch (error) {
+    console.warn('[translate-cache] persist failed:', error);
+  }
+}
+
+/**
+ * Atomic persistent daily Sarvam call quota check across all endpoints.
+ * Counts total outbound calls per UTC day in PostgreSQL sarvam_usage.
+ */
+export async function reserveSarvamDailyQuota(
+  endpointType: 'tts' | 'stt' | 'translate',
+): Promise<{ allowed: boolean; used: number; limit: number }> {
+  const today = utcDateKey();
+  const limit = getDailyLimit();
+  try {
+    const existingRows = await db
+      .select({ callCount: sarvamUsage.callCount })
+      .from(sarvamUsage)
+      .where(eq(sarvamUsage.usageDate, today));
+    const currentTotal = existingRows.reduce((sum, r) => sum + r.callCount, 0);
+    if (currentTotal >= limit) {
+      return { allowed: false, used: currentTotal, limit };
+    }
+
+    await db
+      .insert(sarvamUsage)
+      .values({ usageDate: today, endpointType, callCount: 1 })
+      .onConflictDoUpdate({
+        target: [sarvamUsage.usageDate, sarvamUsage.endpointType],
+        set: { callCount: sql`${sarvamUsage.callCount} + 1` },
+      });
+
+    return { allowed: true, used: currentTotal + 1, limit };
+  } catch (error) {
+    console.error('[sarvam-usage] quota check failed:', error);
+    throw new Error('Could not verify daily voice quota.', { cause: error });
+  }
+}
+
+export async function refundSarvamDailyQuota(
+  endpointType: 'tts' | 'stt' | 'translate',
+): Promise<void> {
+  const today = utcDateKey();
+  try {
+    await db
+      .update(sarvamUsage)
+      .set({ callCount: sql`GREATEST(0, ${sarvamUsage.callCount} - 1)` })
+      .where(and(eq(sarvamUsage.usageDate, today), eq(sarvamUsage.endpointType, endpointType)));
+  } catch (error) {
+    console.warn('[sarvam-usage] quota refund failed:', error);
+  }
+}
+
+export async function getSarvamDailyStatus(): Promise<{
+  configured: boolean;
+  dailyLimit: number;
+  dailyUsed: number;
+}> {
+  const configured = Boolean(process.env['SARVAM_API_KEY']?.trim());
+  const dailyLimit = getDailyLimit();
+  try {
+    const rows = await db
+      .select({ callCount: sarvamUsage.callCount })
+      .from(sarvamUsage)
+      .where(eq(sarvamUsage.usageDate, utcDateKey()));
+    return {
+      configured,
+      dailyLimit,
+      dailyUsed: rows.reduce((sum, r) => sum + r.callCount, 0),
+    };
+  } catch {
+    return { configured, dailyLimit, dailyUsed: 0 };
+  }
+}
+
+function validateTtsPayload(body: unknown):
+  | {
+      ok: true;
+      value: { text: string; speaker: string | null; model: string; language_code: string };
+    }
+  | { ok: false; error: string } {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, error: 'Request body must be a JSON object.' };
+  }
+
+  const raw = body as Record<string, unknown>;
+  const text = typeof raw['text'] === 'string' ? raw['text'].trim() : '';
+  if (!text) {
+    return { ok: false, error: 'text is required.' };
+  }
+  if (text.length > MAX_TEXT_LENGTH) {
+    return { ok: false, error: `text must be ${MAX_TEXT_LENGTH} characters or fewer.` };
+  }
+
+  const model =
+    typeof raw['model'] === 'string' && raw['model'].trim() ? raw['model'].trim() : DEFAULT_MODEL;
+  if (!ALLOWED_TTS_MODELS.has(model)) {
+    return { ok: false, error: 'Unsupported TTS model.' };
+  }
+
+  const languageCode =
+    typeof raw['language_code'] === 'string' && raw['language_code'].trim()
+      ? raw['language_code'].trim()
+      : DEFAULT_LANGUAGE_CODE;
+  if (!ALLOWED_LANGUAGE_CODES.has(languageCode)) {
+    return { ok: false, error: 'Unsupported language_code.' };
+  }
+
+  const rawSpeaker = typeof raw['speaker'] === 'string' ? raw['speaker'].trim() : '';
+  if (rawSpeaker && !SPEAKER_PATTERN.test(rawSpeaker)) {
+    return { ok: false, error: 'Invalid speaker identifier.' };
+  }
+
+  return {
+    ok: true,
+    value: { text, speaker: rawSpeaker || null, model, language_code: languageCode },
+  };
+}
+
+async function callUpstreamTts(
+  apiKey: string,
+  payload: { text: string; speaker: string; model: string; language_code: string },
+): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+  try {
+    return await fetch(SARVAM_TTS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-subscription-key': apiKey,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function handleTtsRequest(req: AuthRequest, res: Response): Promise<void> {
+  if (!checkRateLimit(req, res)) return;
+
+  const parsed = validateTtsPayload(req.body);
+  if (!parsed.ok) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+
+  const { text, model, language_code } = parsed.value;
+  let speaker = parsed.value.speaker || (await resolveSpeakerForLanguage(language_code));
+
+  // If we already know the live valid catalog for v4-flash and the speaker isn't in it, swap cleanly.
+  if (
+    model === DEFAULT_MODEL &&
+    cachedValidSpeakers &&
+    !cachedValidSpeakers.has(speaker.toLowerCase())
+  ) {
+    speaker = await resolveSpeakerForLanguage(language_code);
+  }
+
+  const cacheKey = buildCacheKey(model, language_code, speaker, text);
+  const cachedAudio = await getCachedTts(cacheKey);
+  if (cachedAudio) {
+    res.setHeader('X-TTS-Cache', 'HIT');
+    res.setHeader('X-TTS-Speaker', speaker);
+    res.json({ audios: [cachedAudio] });
+    return;
+  }
+
+  const apiKey = process.env['SARVAM_API_KEY']?.trim();
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'Sarvam TTS is not configured yet. Add SARVAM_API_KEY in AI Studio Secrets.',
+    });
+    return;
+  }
+
+  let quota: { allowed: boolean; used: number; limit: number };
+  try {
+    quota = await reserveSarvamDailyQuota('tts');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Quota check failed.';
+    res.status(503).json({ error: message });
+    return;
+  }
+
+  if (!quota.allowed) {
+    res.status(429).json({ error: 'Daily Sarvam voice limit reached. Try again tomorrow.' });
+    return;
+  }
+
+  try {
+    let upstream = await callUpstreamTts(apiKey, { text, speaker, model, language_code });
+
+    // If Sarvam rejects the speaker ID on v4-flash and lists valid speakers, cache & retry once.
+    if (upstream.status === 400 && model === DEFAULT_MODEL) {
+      const errText = await upstream.text();
+      const catalog = extractValidSpeakersFromError(errText);
+      if (catalog.length >= 5) {
+        const speakerMap = buildSpeakerMapFromCatalog(catalog);
+        const retrySpeaker = speakerMap[language_code] || FALLBACK_V4_SPEAKER;
+        if (retrySpeaker !== speaker) {
+          speaker = retrySpeaker;
+          upstream = await callUpstreamTts(apiKey, { text, speaker, model, language_code });
+        } else {
+          await refundSarvamDailyQuota('tts');
+          console.warn(`[tts] upstream status=400 model=${model} lang=${language_code}`);
+          res.status(400).json({ error: 'Voice synthesis failed (HTTP 400).' });
+          return;
+        }
+      } else {
+        await refundSarvamDailyQuota('tts');
+        console.warn(`[tts] upstream status=400 model=${model} lang=${language_code}`);
+        res.status(400).json({ error: 'Voice synthesis failed (HTTP 400).' });
+        return;
+      }
+    }
+
+    if (!upstream.ok) {
+      await refundSarvamDailyQuota('tts');
+      console.warn(`[tts] upstream status=${upstream.status} model=${model} lang=${language_code}`);
+      const status = upstream.status === 400 ? 400 : upstream.status === 429 ? 429 : 502;
+      res.status(status).json({ error: `Voice synthesis failed (HTTP ${upstream.status}).` });
+      return;
+    }
+
+    const data = (await upstream.json()) as { audios?: unknown };
+    if (!Array.isArray(data.audios) || typeof data.audios[0] !== 'string' || !data.audios[0]) {
+      await refundSarvamDailyQuota('tts');
+      console.warn('[tts] upstream returned no audio array');
+      res.status(502).json({ error: 'Voice service returned no audio.' });
+      return;
+    }
+
+    const firstAudio = data.audios[0];
+    const resolvedKey = buildCacheKey(model, language_code, speaker, text);
+    await saveCachedTts(resolvedKey, firstAudio);
+    if (resolvedKey !== cacheKey) {
+      await saveCachedTts(cacheKey, firstAudio);
+    }
+
+    console.info(
+      `[tts] cache=MISS model=${model} lang=${language_code} daily=${quota.used}/${quota.limit}`,
+    );
+    res.setHeader('X-TTS-Cache', 'MISS');
+    res.setHeader('X-TTS-Speaker', speaker);
+    res.json({ audios: data.audios.filter((item): item is string => typeof item === 'string') });
+  } catch (err) {
+    await refundSarvamDailyQuota('tts');
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    console.warn(`[tts] request error=${isAbort ? 'timeout' : 'network'}`);
+    res.status(isAbort ? 504 : 502).json({
+      error: isAbort ? 'Voice request timed out.' : 'Could not reach the voice service.',
+    });
+  }
+}
+
+export async function transcribeAudioBuffer(
+  buffer: Buffer,
+  rawMimeType: string,
+): Promise<{ transcript: string; languageCode: string }> {
+  const mimeType = normalizeMimeType(rawMimeType);
+  const ext = AUDIO_EXT_BY_MIME[mimeType];
+  if (!ext) {
+    throw new Error('Unsupported audio format. Use WebM, MP4, M4A, MP3, OGG, WAV, or AAC.');
+  }
+  if (!buffer.length || buffer.length > MAX_STT_AUDIO_BYTES) {
+    throw new Error('Voice note must be under 1 MB.');
+  }
+
+  const apiKey = process.env['SARVAM_API_KEY']?.trim();
+  if (!apiKey) {
+    const err = new Error('Sarvam speech-to-text is not configured yet.');
+    (err as Error & { status?: number }).status = 503;
+    throw err;
+  }
+
+  const quota = await reserveSarvamDailyQuota('stt');
+  if (!quota.allowed) {
+    const err = new Error('Daily Sarvam voice limit reached. Try again tomorrow.');
+    (err as Error & { status?: number }).status = 429;
+    throw err;
+  }
+
+  const form = new FormData();
+  const audioBytes = new Uint8Array(buffer);
+  form.append('file', new Blob([audioBytes], { type: mimeType }), `pulse.${ext}`);
+  form.append('model', 'saaras:v4');
+  form.append('language_code', 'unknown');
+  form.append('mode', 'transcribe');
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), STT_TIMEOUT_MS);
+
+  try {
+    const upstream = await fetch(SARVAM_STT_URL, {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+      },
+      body: form,
+      signal: controller.signal,
+    });
+
+    if (!upstream.ok) {
+      await refundSarvamDailyQuota('stt');
+      console.warn(`[stt] upstream status=${upstream.status}`);
+      const err = new Error(`Transcription failed (HTTP ${upstream.status}).`);
+      (err as Error & { status?: number }).status =
+        upstream.status === 400 ? 400 : upstream.status === 429 ? 429 : 502;
+      throw err;
+    }
+
+    const data = (await upstream.json()) as { transcript?: unknown; language_code?: unknown };
+    const transcript = typeof data.transcript === 'string' ? data.transcript.trim() : '';
+    const languageCode =
+      typeof data.language_code === 'string' && ALLOWED_LANGUAGE_CODES.has(data.language_code)
+        ? data.language_code
+        : 'unknown';
+
+    console.info(`[stt] model=saaras:v4 lang=${languageCode} daily=${quota.used}/${quota.limit}`);
+    return { transcript, languageCode };
+  } catch (err) {
+    if (err instanceof Error && 'status' in err) throw err;
+    await refundSarvamDailyQuota('stt');
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    console.warn(`[stt] request error=${isAbort ? 'timeout' : 'network'}`);
+    const wrapped = new Error(
+      isAbort ? 'Transcription timed out.' : 'Could not reach the transcription service.',
+    );
+    (wrapped as Error & { status?: number }).status = isAbort ? 504 : 502;
+    throw wrapped;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function handleTranslateRequest(req: AuthRequest, res: Response): Promise<void> {
+  if (!checkRateLimit(req, res)) return;
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const text = typeof body['text'] === 'string' ? body['text'].trim() : '';
+  const targetLang =
+    typeof body['target_language_code'] === 'string' ? body['target_language_code'].trim() : '';
+  const rawSource =
+    typeof body['source_language_code'] === 'string' && body['source_language_code'].trim()
+      ? body['source_language_code'].trim()
+      : 'auto';
+
+  if (!text) {
+    res.status(400).json({ error: 'text is required.' });
+    return;
+  }
+  if (text.length > MAX_TRANSLATE_LENGTH) {
+    res.status(400).json({ error: `text must be ${MAX_TRANSLATE_LENGTH} characters or fewer.` });
+    return;
+  }
+  if (!ALLOWED_LANGUAGE_CODES.has(targetLang)) {
+    res.status(400).json({ error: 'Unsupported target_language_code.' });
+    return;
+  }
+  if (rawSource !== 'auto' && !ALLOWED_LANGUAGE_CODES.has(rawSource)) {
+    res.status(400).json({ error: 'Unsupported source_language_code.' });
+    return;
+  }
+
+  const speaker = await resolveSpeakerForLanguage(targetLang);
+
+  // Skip Sarvam completely when source and target language already match.
+  if (rawSource === targetLang) {
+    res.setHeader('X-Translate-Cache', 'SAME');
+    res.json({
+      translated_text: text,
+      source_language_code: rawSource,
+      target_language_code: targetLang,
+      speaker,
+      cached: true,
+    });
+    return;
+  }
+
+  const cacheKey = buildTranslationCacheKey(rawSource, targetLang, text);
+  const cached = await getCachedTranslation(cacheKey);
+  if (cached) {
+    res.setHeader('X-Translate-Cache', 'HIT');
+    res.json({
+      translated_text: cached,
+      source_language_code: rawSource,
+      target_language_code: targetLang,
+      speaker,
+      cached: true,
+    });
+    return;
+  }
+
+  const apiKey = process.env['SARVAM_API_KEY']?.trim();
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'Sarvam translation is not configured yet. Add SARVAM_API_KEY in AI Studio Secrets.',
+    });
+    return;
+  }
+
+  let quota: { allowed: boolean; used: number; limit: number };
+  try {
+    quota = await reserveSarvamDailyQuota('translate');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Quota check failed.';
+    res.status(503).json({ error: message });
+    return;
+  }
+
+  if (!quota.allowed) {
+    res.status(429).json({ error: 'Daily Sarvam voice limit reached. Try again tomorrow.' });
+    return;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+
+  try {
+    const upstream = await fetch(SARVAM_TRANSLATE_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-subscription-key': apiKey,
+      },
+      body: JSON.stringify({
+        input: text,
+        source_language_code: rawSource,
+        target_language_code: targetLang,
+        model: 'sarvam-translate:v1',
+      }),
+      signal: controller.signal,
+    });
+
+    if (!upstream.ok) {
+      await refundSarvamDailyQuota('translate');
+      console.warn(`[translate] upstream status=${upstream.status} target=${targetLang}`);
+      const status = upstream.status === 400 ? 400 : upstream.status === 429 ? 429 : 502;
+      res.status(status).json({ error: `Translation failed (HTTP ${upstream.status}).` });
+      return;
+    }
+
+    const data = (await upstream.json()) as {
+      translated_text?: unknown;
+      source_language_code?: unknown;
+    };
+    const translatedText =
+      typeof data.translated_text === 'string' ? data.translated_text.trim() : '';
+    if (!translatedText) {
+      await refundSarvamDailyQuota('translate');
+      res.status(502).json({ error: 'Translation service returned empty text.' });
+      return;
+    }
+
+    const detectedSource =
+      typeof data.source_language_code === 'string' && data.source_language_code
+        ? data.source_language_code
+        : rawSource;
+
+    await saveCachedTranslation(cacheKey, translatedText);
+    console.info(
+      `[translate] cache=MISS target=${targetLang} daily=${quota.used}/${quota.limit}`,
+    );
+    res.setHeader('X-Translate-Cache', 'MISS');
+    res.json({
+      translated_text: translatedText,
+      source_language_code: detectedSource,
+      target_language_code: targetLang,
+      speaker,
+      cached: false,
+    });
+  } catch (err) {
+    await refundSarvamDailyQuota('translate');
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    console.warn(`[translate] request error=${isAbort ? 'timeout' : 'network'}`);
+    res.status(isAbort ? 504 : 502).json({
+      error: isAbort ? 'Translation request timed out.' : 'Could not reach the translation service.',
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Famday-pulse",
+  "description": "One 30-second voice update every Sunday—so distance never feels like silence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

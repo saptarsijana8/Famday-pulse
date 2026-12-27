@@ -1,0 +1,2442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#151213">
+<title>Famday-pulse: one voice update every Sunday</title>
+<meta name="description" content="One 30-second voice update every Sunday—so distance never feels like silence.">
+<meta property="og:title" content="Famday-pulse">
+<meta property="og:description" content="One 30-second voice update every Sunday—so distance never feels like silence.">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<script type="module" src="/firebase-auth.js"></script>
+
+<!-- Web fonts are a progressive enhancement. Offline, the system fallbacks in --font-* apply. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+
+<!--
+  ==========================================================================
+  FAMDAY-PULSE - single-file front end (HTML + CSS + vanilla JS, no build)
+  Read AGENTS.md (next to this file) before changing anything.
+
+  MAP (search for the bracketed tag to jump)
+    CSS  [C1] tokens   [C2] base     [C3] header/nav  [C4] hero
+         [C5] carousel [C6] cards    [C7] sunday      [C8] archive
+         [C9] dialogs  [C10] responsive / motion
+    HTML icons, header, hero + carousel, sunday, archive, dialogs
+    JS   [J1] config  [J2] demo data  [J3] utilities  [J4] storage
+         [J5] backend hooks (PostgreSQL API, Sarvam TTS)
+         [J6] audio player  [J7] voice recorder  [J8] 3D carousel
+         [J9] views  [J10] composer + call sheet  [J11] boot
+  ==========================================================================
+-->
+
+<style>
+/* ---------- [C1] Design tokens ---------- */
+:root {
+  --bg: #151213;
+  --wine-1: #3a0e1b;
+  --wine-2: #220911;
+  --surface: #1e191b;
+  --surface-2: #261c1f;
+  --line: rgba(245, 237, 224, .12);
+  --line-strong: rgba(245, 237, 224, .26);
+  --cream: #f5ede0;
+  --muted: rgba(245, 237, 224, .65);
+  --coral: #ff5a4e;
+  --coral-deep: #f25444;
+  --on-coral: #1c0a0b;
+
+  --font-display: "Space Grotesk", "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --header-h: 72px;
+  --tabbar-h: 0px;           /* set on small screens */
+  --gutter: clamp(16px, 4vw, 48px);
+  --tap: 44px;               /* minimum touch target */
+
+  /* Carousel card size. The JS reads the real size from the DOM. */
+  --card-w: clamp(272px, 80vw, 344px);
+  --card-h: 468px;
+}
+
+/* ---------- [C2] Base ---------- */
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+html, body { margin: 0; overflow-x: hidden; }
+body {
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--cream);
+  font: 400 15px/1.55 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  padding-bottom: var(--tabbar-h);
+}
+/* Burgundy light behind everything */
+body::before {
+  content: "";
+  position: fixed; inset: 0; z-index: -1;
+  background:
+    radial-gradient(90% 62% at 50% 38%, var(--wine-1) 0%, rgba(58, 14, 27, 0) 70%),
+    radial-gradient(60% 50% at 100% 100%, var(--wine-2) 0%, rgba(34, 9, 17, 0) 75%),
+    radial-gradient(55% 45% at 0% 0%, var(--wine-2) 0%, rgba(34, 9, 17, 0) 75%);
+}
+/* Film grain: a static SVG noise tile, so it costs nothing per frame */
+body::after {
+  content: "";
+  position: fixed; inset: 0; z-index: 60; pointer-events: none;
+  opacity: .09; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+button:disabled { cursor: not-allowed; opacity: .45; }
+a { color: inherit; }
+h1, h2, h3, p { margin: 0; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--coral); outline-offset: 3px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon--fill { fill: currentColor; stroke: none; }
+.micro { font: 500 11px/1.4 var(--font-mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: var(--tap); padding: 0 18px;
+  border: 1px solid var(--line-strong); border-radius: 999px;
+  background: transparent;
+  font-weight: 600; font-size: 14px; white-space: nowrap; text-decoration: none;
+  transition: background-color .18s, border-color .18s, transform .12s;
+}
+.btn:not(:disabled):hover { background: rgba(245, 237, 224, .08); }
+.btn:not(:disabled):active { transform: scale(.97); }
+.btn--primary { background: var(--coral); border-color: var(--coral); color: var(--on-coral); }
+.btn--primary:not(:disabled):hover { background: var(--coral-deep); }
+.btn--icon { width: var(--tap); padding: 0; }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--coral); flex: none; }
+.dot--live { animation: beat 2.2s ease-out infinite; }
+@keyframes beat {
+  0%   { box-shadow: 0 0 0 0 rgba(255, 90, 78, .6); }
+  70%  { box-shadow: 0 0 0 9px rgba(255, 90, 78, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(255, 90, 78, 0); }
+}
+
+/* ---------- [C3] Header + navigation ---------- */
+.header {
+  position: fixed; inset: 0 0 auto 0; z-index: 40;
+  height: var(--header-h);
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+  padding: 0 var(--gutter);
+  background: rgba(21, 18, 19, .68);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  border-bottom: 1px solid var(--line);
+}
+.wordmark { justify-self: start; display: inline-flex; align-items: center; gap: 10px; min-height: var(--tap); font: 700 18px var(--font-display); letter-spacing: .08em; text-decoration: none; }
+.nav { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 999px; background: rgba(30, 25, 27, .7); }
+.nav a { display: flex; align-items: center; min-height: 40px; padding: 0 18px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--muted); text-decoration: none; transition: color .18s, background-color .18s; }
+.nav a:hover { color: var(--cream); }
+.nav a[aria-current="true"] { background: var(--cream); color: var(--bg); }
+.header__actions { justify-self: end; display: flex; align-items: center; gap: 8px; }
+.header__cta { justify-self: end; }
+.member-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.member-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.member-item__meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.member-item__meta strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-item__meta span { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.invite-box { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.invite-link { font: 500 12px/1.4 var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
+.tabbar { display: none; }
+
+/* ---------- [C4] Hero ---------- */
+section { scroll-margin-top: var(--header-h); }
+.hero { position: relative; padding: calc(var(--header-h) + clamp(28px, 5vh, 56px)) 0 24px; }
+.hero__copy { position: relative; text-align: center; padding: 0 var(--gutter); }
+.eyebrow { display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; color: var(--cream); }
+.hero h1 { margin: 16px 0 12px; font: 700 clamp(46px, 8vw, 108px)/.95 var(--font-display); letter-spacing: -.055em; }
+.hero__sub { max-width: 62ch; margin: 0 auto; color: var(--muted); font-size: clamp(14px, 1.3vw, 17px); text-wrap: balance; }
+.edition {
+  position: fixed; z-index: 30;
+  right: var(--gutter); bottom: 24px;
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 10px 16px;
+  background: rgba(38, 28, 31, .88); border: 1px solid var(--line-strong); border-radius: 6px;
+  color: var(--cream);
+  transition: opacity .25s, transform .25s;
+}
+.edition.is-hidden { opacity: 0; transform: translate3d(0, 12px, 0); pointer-events: none; }
+
+/* ---------- [C5] 3D carousel ---------- */
+.carousel { margin-top: 24px; }
+/* The stage owns the perspective. Cards MUST stay its direct children. */
+.stage {
+  position: relative;
+  height: calc(var(--card-h) + 32px);
+  perspective: 1300px; perspective-origin: 50% 45%;
+  overflow: hidden;
+  touch-action: pan-y;        /* vertical swipes still scroll the page */
+  cursor: grab; user-select: none; -webkit-user-select: none;
+}
+.stage.is-dragging { cursor: grabbing; }
+.stage:focus-visible { outline-offset: -4px; }
+.controls { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 8px; }
+.pager { display: flex; align-items: center; justify-content: center; gap: 7px; height: var(--tap); min-width: 120px; padding: 0 8px; cursor: pointer; border-radius: 999px; }
+.pager i { width: 6px; height: 6px; border-radius: 3px; background: var(--line-strong); transition: width .2s, background-color .2s; }
+.pager i.is-on { width: 22px; background: var(--coral); }
+.counter { text-align: center; margin-top: 2px; }
+
+/* ---------- [C6] Pulse cards ---------- */
+.card {
+  position: absolute; top: 12px; left: 50%;
+  width: var(--card-w); height: var(--card-h);
+  margin-left: calc(var(--card-w) / -2);
+  border: 1px solid var(--line); border-radius: 22px;
+  background: linear-gradient(168deg, var(--surface-2) 0%, var(--surface) 60%);
+  box-shadow: 0 28px 60px -30px rgba(0, 0, 0, .9);
+  overflow: hidden;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+.card.is-active { border-color: rgba(255, 90, 78, .55); cursor: auto; }
+.card__shade { position: absolute; inset: 0; background: #160a0e; opacity: 0; pointer-events: none; }
+.card__body { height: 100%; display: flex; flex-direction: column; padding: 20px 18px 18px; }
+.card__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tag { padding: 4px 9px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--cream); white-space: nowrap; }
+.card__place { display: flex; align-items: center; gap: 6px; text-align: right; }
+.card__place .icon { width: 13px; height: 13px; }
+.card h3 { margin-top: 20px; font: 700 34px/1.05 var(--font-display); letter-spacing: -.035em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
+.card__status { margin-top: 6px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.card__status.is-new { color: var(--coral); }
+.card__quote { flex: 1; min-height: 0; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); overflow: hidden; }
+.card__quote p { font-size: 15px; line-height: 1.6; color: var(--cream); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; }
+
+.player { display: flex; align-items: center; gap: 10px; margin: 12px 0 6px; }
+.player__toggle { width: 48px; height: 48px; flex: none; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--cream); color: var(--bg); }
+.wave { position: relative; flex: 1; min-width: 0; height: 40px; }
+.wave__layer { position: absolute; inset: 0; display: flex; align-items: center; gap: 2px; }
+.wave__layer span { flex: 1; min-width: 1px; border-radius: 2px; background: var(--line-strong); }
+.wave__layer--played { clip-path: inset(0 100% 0 0); }
+.wave__layer--played span { background: var(--coral); }
+.player__time { min-width: 34px; text-align: right; letter-spacing: .04em; }
+.voice-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; min-height: 22px; }
+.voice-label { font-size: 10px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+.meta-btn {
+  padding: 2px 7px; border-radius: 4px; border: 1px solid var(--line-strong);
+  background: transparent; color: var(--cream); font-size: 10px; font-weight: 600;
+  letter-spacing: .04em; text-transform: uppercase; cursor: pointer; white-space: nowrap;
+}
+.meta-btn:hover { border-color: var(--coral); color: var(--coral); }
+.meta-btn[disabled] { opacity: .5; cursor: wait; }
+.meta-btn.is-active { border-color: var(--coral); color: var(--coral); }
+
+.card__actions { display: grid; grid-template-columns: 1.15fr 1fr 1.15fr; gap: 6px; }
+.card__actions.is-two { grid-template-columns: 1fr 1fr; }
+.card__actions .btn { padding: 0 4px; gap: 5px; font-size: 13px; min-width: 0; }
+.card__actions .icon { width: 14px; height: 14px; }
+
+/* ---------- [C7] This Sunday strip ---------- */
+.block { max-width: 1180px; margin: 0 auto; padding: 72px var(--gutter) 0; }
+.block__head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+.block h2 { font: 700 clamp(30px, 4vw, 48px)/1.05 var(--font-display); letter-spacing: -.04em; }
+.block__head p { color: var(--muted); }
+.streak { display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 999px; border: 1px solid rgba(255, 90, 78, .5); color: var(--cream); }
+.strip { display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity; padding: 4px 2px 12px; margin: 0; list-style: none; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+.week { flex: 1 0 128px; scroll-snap-align: center; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: rgba(30, 25, 27, .75); }
+.week strong { display: block; margin: 6px 0 10px; font: 700 24px/1 var(--font-display); letter-spacing: -.03em; }
+.week.is-done { background: var(--surface-2); }
+.week.is-done .week__state { color: var(--coral); }
+.week.is-current { border-color: var(--coral); }
+.week.is-future { border-style: dashed; }
+
+/* ---------- [C8] Archive grid ---------- */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 14px; }
+.entry { display: flex; flex-direction: column; gap: 12px; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: rgba(30, 25, 27, .78); }
+.entry__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.entry h3 { font: 700 19px/1.2 var(--font-display); letter-spacing: -.02em; }
+.entry p { flex: 1; color: var(--muted); font-size: 14px; }
+.entry__foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.entry__foot .voice-tools { flex: 1; min-width: 0; flex-wrap: wrap; }
+.badge { padding: 3px 8px; border-radius: 4px; background: rgba(255, 90, 78, .14); color: var(--cream); }
+.footer { max-width: 1180px; margin: 72px auto 0; padding: 24px var(--gutter) 40px; border-top: 1px solid var(--line); }
+
+/* ---------- [C9] Dialogs + toast ---------- */
+dialog {
+  width: min(560px, calc(100vw - 24px)); max-height: min(92vh, 820px); max-height: min(92dvh, 820px);
+  padding: 0; border: 1px solid var(--line-strong); border-radius: 22px;
+  background: var(--surface); color: var(--cream); overflow: auto;
+  overscroll-behavior: contain;
+}
+dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.sheet { padding: 22px; display: flex; flex-direction: column; gap: 18px; }
+.sheet__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.sheet h2 { font: 700 26px/1.1 var(--font-display); letter-spacing: -.03em; }
+.field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.field label { font-weight: 600; font-size: 13px; }
+.field input, .field textarea, .field select {
+  width: 100%; min-height: var(--tap); padding: 11px 14px;
+  border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--bg); font-size: 16px; /* 16px stops iOS zoom on focus */
+}
+.field textarea { min-height: 104px; resize: vertical; }
+.field__hint { font-size: 12px; color: var(--muted); }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row--end { justify-content: flex-end; }
+.sheet__actions { position: sticky; bottom: 0; margin: 0 -22px -22px; padding: 12px 22px; background: var(--surface); border-top: 1px solid var(--line); }
+.recorder { padding: 14px; border: 1px dashed var(--line-strong); border-radius: 14px; display: flex; flex-direction: column; gap: 10px; }
+.meter { display: flex; align-items: center; gap: 2px; height: 34px; }
+.meter span { flex: 1; height: 100%; border-radius: 2px; background: var(--coral); transform: scaleY(.08); }
+.script { padding: 12px 14px; border-left: 2px solid var(--coral); color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.toast {
+  position: fixed; z-index: 70; left: 50%; bottom: calc(var(--tabbar-h) + 20px);
+  transform: translate3d(-50%, 0, 0);
+  display: flex; align-items: center; gap: 12px;
+  width: max-content; max-width: calc(100vw - 32px);
+  padding: 8px 8px 8px 18px; min-height: 52px;
+  border-radius: 999px; background: var(--cream); color: var(--bg);
+  font-weight: 600; font-size: 13px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .5);
+}
+.toast button { min-height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--bg); color: var(--cream); }
+
+/* ---------- [C10] Responsive + reduced motion ---------- */
+/* Tablets and phones: wordmark + action on top, tab bar at the bottom */
+@media (max-width: 899px) {
+  :root { --header-h: 60px; --tabbar-h: calc(62px + env(safe-area-inset-bottom)); --card-h: 456px; }
+  .header { grid-template-columns: 1fr auto; }
+  .nav { display: none; }
+  .tabbar {
+    display: grid; grid-template-columns: repeat(3, 1fr);
+    position: fixed; inset: auto 0 0 0; z-index: 40; height: var(--tabbar-h);
+    padding-bottom: env(safe-area-inset-bottom);
+    background: rgba(21, 18, 19, .94); border-top: 1px solid var(--line);
+  }
+  .tabbar a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; text-decoration: none; font-size: 11px; font-weight: 600; color: var(--muted); }
+  .tabbar a[aria-current="true"] { color: var(--coral); }
+  /* Anchored under the hero copy so it never covers a card */
+  .edition { position: static; margin: 14px 0 0 auto; width: max-content; display: flex; padding: 7px 12px; }
+  .edition.is-hidden { opacity: 1; transform: none; }
+  .hero { padding-top: calc(var(--header-h) + 24px); }
+  .hero__sub { max-width: 34ch; }
+  .carousel { margin-top: 0; }
+  .card__body { padding-top: 16px; padding-bottom: 16px; }
+  .card h3 { margin-top: 12px; }
+  .card__quote { margin-top: 12px; padding-top: 12px; }
+  .card__quote p { -webkit-line-clamp: 3; line-clamp: 3; }
+  .voice-label { margin-bottom: 10px; }
+  .block { padding-top: 56px; }
+  dialog { margin: auto auto 0; width: 100%; max-width: 100%; border-radius: 22px 22px 0 0; border-width: 1px 0 0; }
+  .sheet { padding-bottom: calc(22px + env(safe-area-inset-bottom)); }
+  .sheet__actions { margin-bottom: calc(-22px - env(safe-area-inset-bottom)); padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+}
+/* Short screens: shrink the card so the controls stay in view */
+@supports (height: 1svh) {
+  @media (max-width: 899px) { :root { --card-h: clamp(390px, calc(100svh - 422px), 456px); } }
+}
+@media (min-width: 900px) and (max-height: 760px) {
+  :root { --card-h: 398px; }
+  .hero { padding-top: calc(var(--header-h) + 16px); }
+  .hero h1 { font-size: 56px; margin: 8px 0 6px; }
+  .carousel { margin-top: 12px; }
+  .card__quote p { -webkit-line-clamp: 3; line-clamp: 3; }
+}
+@media (max-width: 420px) {
+  .header__actions .btn { padding: 0 12px; font-size: 13px; }
+  .card__body { padding-left: 14px; padding-right: 14px; }
+  .card__actions { grid-template-columns: 1.35fr .95fr 1.1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+
+<body>
+<!-- Icon sprite: reference with <svg class="icon"><use href="#i-name"/></svg> -->
+<svg hidden xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 8 5 12l5 4M5 12h9a5 5 0 0 1 5 5v2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 4h4M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.500"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/></symbol>
+</svg>
+
+<header class="header">
+  <a class="wordmark" href="#family" aria-label="Pulse home"><span class="dot"></span>PULSE</a>
+  <nav class="nav" aria-label="Sections">
+    <a href="#family">Family</a>
+    <a href="#sunday">This Sunday</a>
+    <a href="#archive">Archive</a>
+  </nav>
+  <div class="header__actions">
+    <button class="btn" type="button" id="authBtn" data-action="account">Sign in</button>
+    <button class="btn btn--primary header__cta" type="button" data-action="compose">Send Pulse</button>
+  </div>
+</header>
+
+<main>
+  <!-- HERO + SIGNATURE CAROUSEL -->
+  <section class="hero" id="family">
+    <div class="hero__copy">
+      <p class="eyebrow micro">Sunday Family Pulse</p>
+      <h1>People we love.</h1>
+      <p class="hero__sub">One 30-second voice update every Sunday&mdash;so distance never feels like silence.</p>
+      <div class="edition micro" id="edition"><span class="dot dot--live"></span>Weekly Edition</div>
+    </div>
+
+    <div class="carousel" aria-roledescription="carousel" aria-label="Family and friend pulses">
+      <!-- Cards are rendered here by createPulseCard() -->
+      <div class="stage" id="stage" tabindex="0" aria-label="Use left and right arrow keys to change card"></div>
+      <div class="controls">
+        <button class="btn btn--icon" type="button" id="prev" aria-label="Previous card"><svg class="icon"><use href="#i-left"/></svg></button>
+        <div class="pager" id="pager" role="slider" tabindex="0" aria-label="Choose card" aria-valuemin="1"></div>
+        <button class="btn btn--icon" type="button" id="next" aria-label="Next card"><svg class="icon"><use href="#i-right"/></svg></button>
+      </div>
+      <p class="counter micro" id="counter"></p>
+      <p class="sr-only" id="announcer" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <!-- THIS SUNDAY -->
+  <section class="block" id="sunday">
+    <div class="block__head">
+      <div>
+        <h2>This Sunday</h2>
+        <p id="sundayNote"></p>
+      </div>
+      <p class="streak micro"><span class="dot"></span><span id="streak"></span></p>
+    </div>
+    <ol class="strip" id="strip" aria-label="Sunday check-ins"></ol>
+  </section>
+
+  <!-- ARCHIVE -->
+  <section class="block" id="archive">
+    <div class="block__head">
+      <div>
+        <h2>Voices we've kept.</h2>
+        <p>Highlights from past Sundays, ready to hear again.</p>
+      </div>
+    </div>
+    <div class="grid" id="grid"></div>
+  </section>
+</main>
+
+<footer class="footer micro" id="footerNote">Demo preview: sample names and messages. Sign in with Google to start your real family circle.</footer>
+
+<nav class="tabbar" aria-label="Sections">
+  <a href="#family"><svg class="icon"><use href="#i-people"/></svg>Family</a>
+  <a href="#sunday"><svg class="icon"><use href="#i-calendar"/></svg>This Sunday</a>
+  <a href="#archive"><svg class="icon"><use href="#i-archive"/></svg>Archive</a>
+</nav>
+
+<!-- COMPOSER (Send Pulse / Reply) -->
+<dialog id="composer" aria-labelledby="composerTitle">
+  <form class="sheet" id="composerForm" novalidate>
+    <div class="sheet__head">
+      <h2 id="composerTitle">Send a pulse</h2>
+      <button class="btn btn--icon" type="button" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="field">
+      <label for="to">To</label>
+      <select id="to"></select>
+    </div>
+    <div class="field">
+      <label for="message">Your weekly update</label>
+      <textarea id="message" maxlength="380" placeholder="The one thing from this week you want them to hear"></textarea>
+      <span class="field__hint" id="charCount"></span>
+    </div>
+    <div class="recorder">
+      <div class="row">
+        <button class="btn" type="button" id="record"></button>
+        <button class="btn" type="button" id="discard" hidden><svg class="icon"><use href="#i-trash"/></svg>Discard</button>
+        <span class="micro" id="recTime" style="margin-left:auto"></span>
+      </div>
+      <div class="meter" id="meter" aria-hidden="true"></div>
+      <p class="field__hint" id="recStatus" role="status"></p>
+    </div>
+    <div class="field">
+      <label for="speaker">Greeting voice</label>
+      <select id="speaker"></select>
+      <span class="field__hint" id="voiceHint"></span>
+    </div>
+    <p class="script" id="script"></p>
+    <div class="row row--end sheet__actions">
+      <button class="btn" type="button" id="preview"></button>
+      <button class="btn btn--primary" type="submit" id="send">Send Pulse</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- CALL SHEET (Call Now) -->
+<dialog id="callSheet" aria-labelledby="callTitle">
+  <div class="sheet">
+    <div class="sheet__head">
+      <h2 id="callTitle"></h2>
+      <button class="btn btn--icon" type="button" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <p id="callContext"></p>
+    <div class="field">
+      <label for="phone">Phone number</label>
+      <input id="phone" type="tel" inputmode="tel" autocomplete="off" placeholder="Include the country code">
+      <span class="field__hint">Saved only in this browser.</span>
+    </div>
+    <div class="row row--end">
+      <button class="btn" type="button" id="markCalled">Mark as called</button>
+      <a class="btn btn--primary" id="dial"><svg class="icon"><use href="#i-phone"/></svg>Call Now</a>
+    </div>
+  </div>
+</dialog>
+
+<!-- MANAGE CIRCLE (Create empty circle, add/edit/remove members, invite link, language, account) -->
+<dialog id="circleSheet" aria-labelledby="circleTitle">
+  <div class="sheet">
+    <div class="sheet__head">
+      <h2 id="circleTitle">Your circle</h2>
+      <button class="btn btn--icon" type="button" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <p class="field__hint" id="accountEmail"></p>
+    <div id="circleBody" class="field" style="gap:16px"></div>
+    <div class="row row--end sheet__actions">
+      <button class="btn" type="button" data-action="signout">Sign out</button>
+      <button class="btn btn--primary" type="button" data-close>Done</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ACCEPT INVITE (Link Google account to an existing member entry or join as new) -->
+<dialog id="inviteSheet" aria-labelledby="inviteTitle">
+  <div class="sheet">
+    <div class="sheet__head">
+      <h2 id="inviteTitle">Join family circle</h2>
+      <button class="btn btn--icon" type="button" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="inviteBody" class="field" style="gap:14px"></div>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+'use strict';
+
+/* ======================================================================
+   [J1] CONFIG - the only block you edit to connect real services
+   ====================================================================== */
+const CONFIG = {
+  /* PostgreSQL-backed REST API, e.g. 'https://api.example.com/v1'.
+     Empty string = demo mode (localStorage only). Contract: see PulseAPI. */
+  apiBaseUrl: '/api',
+
+  tts: {
+    /* URL of YOUR server route that forwards to Sarvam and adds the
+       `api-subscription-key` header. Never put the key in this file.
+       Empty string = demo mode (the browser's built-in voice). */
+    endpoint: '/api/tts',
+    /* Sarvam's published model IDs are 'bulbul:v4-flash' and 'bulbul:v3'
+       (checked December 2026). `displayName` is UI text only. */
+    model: 'bulbul:v4-flash',
+    displayName: 'Bulbul V4 Pro',
+    languageCode: 'en-IN',
+    speakers: [
+      { id: 'shalini_enhi_companion', label: 'Shalini (female)' },
+      { id: 'shubh_enhi_companion',   label: 'Shubh (male)' },
+      { id: 'ishita_enhi_companion',  label: 'Ishita (female)' }
+    ]
+  },
+
+  maxRecordSeconds: 30,
+  storageKey: 'famday-pulse:v1'
+};
+
+/* ======================================================================
+   [J2] DEMO DATA - replaced by PulseAPI results when a backend is set
+   daysAgo keeps "3 days ago" labels true on any date.
+   ====================================================================== */
+const DEMO_MEMBERS = [
+  { id: 'mom', name: 'Sunita', tag: 'Mom', city: 'Jaipur', tz: 'Asia/Kolkata', contact: 'new', daysAgo: 0, speaker: 'shalini_enhi_companion',
+    text: 'Beta, the marigolds finally bloomed on the balcony. Your father claims it was his watering. Eat properly this week and call me when you are free.' },
+  { id: 'brother', name: 'Arjun', tag: 'Brother', city: 'Toronto', tz: 'America/Toronto', contact: 'called', daysAgo: 3, speaker: 'shubh_enhi_companion',
+    text: 'First real snow here. I walked to work like a penguin. The new project is going well, and I might be home for Holi if the tickets behave.' },
+  { id: 'grandpa', name: 'Harish', tag: 'Grandpa', city: 'Pune', tz: 'Asia/Kolkata', contact: 'new', daysAgo: 0, speaker: 'shubh_enhi_companion',
+    text: 'I beat the whole morning walking group at carrom today. Three games. Tell me something good from your week, and speak slowly.' },
+  { id: 'friend', name: 'Meera', tag: 'Best Friend', city: 'London', tz: 'Europe/London', contact: 'called', daysAgo: 6, speaker: 'ishita_enhi_companion',
+    text: 'I signed up for the pottery class. My first bowl looks like a potato but I love it. We are overdue for a long, silly phone call.' },
+  { id: 'sister', name: 'Ananya', tag: 'Sister', city: 'Singapore', tz: 'Asia/Singapore', contact: 'messaged', daysAgo: 2, speaker: 'ishita_enhi_companion',
+    text: 'Quick one before my flight. The interview went better than I expected. Keep your fingers crossed until Friday, please.' },
+  { id: 'dad', name: 'Rakesh', tag: 'Dad', city: 'Jaipur', tz: 'Asia/Kolkata', contact: 'called', daysAgo: 1, speaker: 'shubh_enhi_companion',
+    text: 'The scooter is repaired, the geyser is not. Otherwise all good. Your mother says I never send these, so here is one.' },
+  { id: 'cousin', name: 'Kabir', tag: 'Cousin', city: 'Dubai', tz: 'Asia/Dubai', contact: 'messaged', daysAgo: 12, speaker: 'shubh_enhi_companion',
+    text: 'Been buried in work, sorry for going quiet. Saw a photo of all of us from the wedding and had to send a hello.' }
+];
+
+/* weeksAgo = how many Sundays before the first visit */
+const DEMO_ARCHIVE = [
+  { id: 'a1', from: 'mom',     weeksAgo: 1, title: 'The pickle is ready',     text: 'Three jars of mango pickle. One has your name on it.' },
+  { id: 'a2', from: 'grandpa', weeksAgo: 1, title: 'A story from 1974',       text: 'How I missed my train and met your grandmother.' },
+  { id: 'a3', from: 'brother', weeksAgo: 2, title: 'Moved into the new flat', text: 'No furniture yet, but the view is excellent.' },
+  { id: 'a4', from: 'friend',  weeksAgo: 2, title: 'Half marathon done',      text: 'Slowly, loudly complaining, but I finished.' },
+  { id: 'a5', from: 'sister',  weeksAgo: 3, title: 'Birthday thank-you',      text: 'The video from all of you made my whole week.' },
+  { id: 'a6', from: 'dad',     weeksAgo: 4, title: 'Garden report',           text: 'Two tomatoes. We are calling it a harvest.' }
+];
+
+/* ======================================================================
+   [J3] UTILITIES
+   ====================================================================== */
+const $ = (sel, root = document) => root.querySelector(sel);
+const mod = (n, m) => ((n % m) + m) % m;
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+const DAY_MS = 86400000;
+
+/**
+ * Tiny DOM builder. Text always goes through text nodes, so user input
+ * can never be parsed as HTML. Use this instead of innerHTML.
+ */
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === false || value == null) continue;
+    el.setAttribute(key, value === true ? '' : value);
+  }
+  el.append(...children.filter(c => c !== null && c !== false && c !== undefined));
+  return el;
+}
+function icon(name, filled) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', filled ? 'icon icon--fill' : 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
+}
+
+const formatDuration = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+const formatDate = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+/** Spoken length estimate (about 2.5 words per second), 4 to 30 seconds. */
+const estimateSeconds = text => clamp(Math.round(text.trim().split(/\s+/).length / 2.5), 4, 30);
+
+/** Stable pseudo-random waveform for a given id. */
+function peaksFor(seed, count = 40) {
+  let x = [...seed].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  return Array.from({ length: count }, (_, i) => {
+    x = (x * 1664525 + 1013904223) >>> 0;
+    const envelope = .55 + .45 * Math.sin((i / count) * Math.PI);
+    return +clamp((.2 + (x / 4294967296) * .8) * envelope, .12, 1).toFixed(2);
+  });
+}
+
+/** Local time in a city, plus whether it is a reasonable hour to phone. */
+function localTime(tz, now = new Date()) {
+  const zone = tz ? { timeZone: tz } : {};
+  const label = new Intl.DateTimeFormat('en-US', { ...zone, hour: 'numeric', minute: '2-digit' }).format(now);
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { ...zone, hour: '2-digit', hourCycle: 'h23' }).format(now));
+  return { label, awake: hour >= 8 && hour < 22 };
+}
+
+function relativeDay(date, now = new Date()) {
+  const start = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((start(now) - start(date)) / DAY_MS);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  return `${days} days ago`;
+}
+
+/** The Sunday that closes the week containing `date` (today, if Sunday). */
+function sundayOf(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12);
+  d.setDate(d.getDate() + ((7 - d.getDay()) % 7));
+  return d;
+}
+const addWeeks = (date, n) => { const d = new Date(date); d.setDate(d.getDate() + 7 * n); return d; };
+const dayKey = d => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+
+/* ======================================================================
+   [J4] STORAGE - everything the user creates, in one localStorage record
+   { seededAt, pulses: [Pulse], contacts: {memberId: {phone, calledAt}}, heard: {id: ISO date} }
+   Pulse = { id, to, text, spokenText, createdAt, duration, audio, peaks, speaker }
+   ====================================================================== */
+const Store = (() => {
+  const fresh = () => ({ seededAt: new Date().toISOString(), pulses: [], contacts: {}, heard: {} });
+  let data = fresh();
+  try {
+    const saved = JSON.parse(localStorage.getItem(CONFIG.storageKey));
+    if (saved && Array.isArray(saved.pulses)) {
+      data = { ...data, ...saved };
+      data.pulses = saved.pulses.filter(p => p && typeof p.id === 'string' && typeof p.text === 'string');
+    }
+  } catch (_) { /* blocked or corrupt storage: start fresh, in memory */ }
+
+  /** Returns false when the browser refused to write (full or blocked). */
+  function save() {
+    try { localStorage.setItem(CONFIG.storageKey, JSON.stringify(data)); return true; }
+    catch (_) { return false; }
+  }
+  save();
+
+  return {
+    get data() { return data; },
+    save,
+    contact(id) { return (data.contacts[id] ||= {}); }
+  };
+})();
+
+/* ======================================================================
+   [J5] BACKEND HOOKS - async, no UI code in here
+   Each returns null in demo mode and throws on a failed request.
+   ====================================================================== */
+
+/**
+ * PostgreSQL API. Suggested tables:
+ *   circles(id, name)
+ *   members(id, circle_id, name, tag, city, tz, phone)
+ *   pulses(id, circle_id, to_member_id NULL, body, audio_url, duration_s, speaker, created_at)
+ *   calls(id, member_id, called_at)
+ */
+const LANGUAGE_OPTIONS = [
+  { code: 'en-IN', label: 'English (India)' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'bn-IN', label: 'Bengali' },
+  { code: 'gu-IN', label: 'Gujarati' },
+  { code: 'kn-IN', label: 'Kannada' },
+  { code: 'ml-IN', label: 'Malayalam' },
+  { code: 'mr-IN', label: 'Marathi' },
+  { code: 'od-IN', label: 'Odia' },
+  { code: 'pa-IN', label: 'Punjabi' },
+  { code: 'ta-IN', label: 'Tamil' },
+  { code: 'te-IN', label: 'Telugu' }
+];
+
+const PulseAPI = {
+  async getHeaders(extra = {}) {
+    const headers = { 'Content-Type': 'application/json', ...extra };
+    const token = window.FamdayAuth ? await window.FamdayAuth.getIdToken() : null;
+    if (token) headers.Authorization = `Bearer ${token}`;
+    return headers;
+  },
+  async request(path, options = {}) {
+    if (!CONFIG.apiBaseUrl) return null;
+    const headers = await this.getHeaders(options.headers || {});
+    const res = await fetch(CONFIG.apiBaseUrl + path, {
+      credentials: 'include',
+      ...options,
+      headers
+    });
+    if (!res.ok) {
+      let detail = `Pulse API ${res.status} on ${path}`;
+      try { const body = await res.json(); if (body && body.error) detail = body.error; } catch (_) {}
+      const err = new Error(detail);
+      err.status = res.status;
+      throw err;
+    }
+    return res.status === 204 ? true : res.json();
+  },
+  fetchMe()              { return this.request('/me'); },
+  updateLanguage(lang)   { return this.request('/me/preferences', { method: 'PATCH', body: JSON.stringify({ preferredLanguage: lang }) }); },
+  createCircle(name)     { return this.request('/circles', { method: 'POST', body: JSON.stringify({ name }) }); },
+  switchCircle(circleId) { return this.request('/circles/active', { method: 'POST', body: JSON.stringify({ circleId }) }); },
+  addMember(payload)     { return this.request('/circle/members', { method: 'POST', body: JSON.stringify(payload) }); },
+  updateMember(id, data) { return this.request(`/circle/members/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }); },
+  removeMember(id)       { return this.request(`/circle/members/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
+  rotateInvite()         { return this.request('/circle/invite', { method: 'POST' }); },
+  previewInvite(code)    { return this.request(`/circle/invite/${encodeURIComponent(code)}`); },
+  joinCircle(payload)    { return this.request('/circle/join', { method: 'POST', body: JSON.stringify(payload) }); },
+  /** -> Member[] shaped like DEMO_MEMBERS */
+  fetchFamilyCircle()    { return this.request('/circle/members'); },
+  /** -> ArchiveEntry[] shaped like DEMO_ARCHIVE */
+  fetchPulseHistory()    { return this.request('/pulses?highlights=1'); },
+  fetchSentPulses()      { return this.request('/pulses'); },
+  fetchStreaks()         { return this.request('/streaks'); },
+  fetchVoices()          { return this.request('/tts/voices'); },
+  transcribePulse(pulseId) { return this.request('/transcribe', { method: 'POST', body: JSON.stringify({ pulseId }) }); },
+  translateText(text, targetLang, sourceLang = 'auto') {
+    return this.request('/translate', {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        target_language_code: targetLang,
+        source_language_code: sourceLang
+      })
+    });
+  },
+  savePulse(pulse)       { return this.request('/pulses', { method: 'POST', body: JSON.stringify(pulse) }); },
+  deletePulse(id)        { return this.request(`/pulses/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
+  logCall(memberId)      { return this.request('/calls', { method: 'POST', body: JSON.stringify({ memberId, calledAt: new Date().toISOString() }) }); }
+};
+
+/**
+ * Sarvam text-to-speech through your proxy.
+ * Sends Sarvam's REST body; expects Sarvam's response { audios: [base64 WAV] }.
+ */
+const SarvamTTS = {
+  cache: new Map(),
+  get enabled() { return Boolean(CONFIG.tts.endpoint); },
+  async synthesize(text, speaker, languageCode = CONFIG.tts.languageCode) {
+    if (!this.enabled) return null;
+    const token = window.FamdayAuth ? await window.FamdayAuth.getIdToken() : null;
+    if (!token) throw new Error('Sign in required for Sarvam voice');
+    const key = `${languageCode}|${speaker}|${text}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const res = await fetch(CONFIG.tts.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        text,
+        speaker,
+        model: CONFIG.tts.model,
+        language_code: languageCode
+      })
+    });
+    if (!res.ok) {
+      let msg = `Sarvam TTS ${res.status}`;
+      try { const body = await res.json(); if (body?.error) msg = body.error; } catch (_) {}
+      throw new Error(msg);
+    }
+    const { audios } = await res.json();
+    if (!audios || !audios[0]) throw new Error('Sarvam TTS returned no audio');
+    const url = `data:audio/wav;base64,${audios[0]}`;
+    this.cache.set(key, url);
+    return url;
+  }
+};
+
+/* ======================================================================
+   [J6] AUDIO PLAYER - one sound at a time
+   Source priority: recorded audio > Sarvam > browser voice > silent timer.
+   A "track" is { id, text, duration, audio?, speaker }.
+   Views subscribe with Player.onChange(fn) and read Player.stateOf(id).
+   ====================================================================== */
+const Player = (() => {
+  const listeners = new Set();
+  let cur = null;   // { track, status, progress, token, audio, offset, startedAt, charBase }
+  let frame = 0;
+  let token = 0;    // bumps on every stop, so late callbacks are ignored
+
+  const emit = () => listeners.forEach(fn => fn());
+
+  function haltOutput() {
+    cancelAnimationFrame(frame);
+    token++;
+    if (cur?.audio) cur.audio.pause();
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+  }
+
+  function revokeObjectUrl(target) {
+    if (target?.objectUrl) {
+      URL.revokeObjectURL(target.objectUrl);
+      target.objectUrl = null;
+    }
+  }
+
+  function finish() {
+    haltOutput();
+    revokeObjectUrl(cur);
+    cur = null;
+    emit();
+  }
+
+  function tick() {
+    if (!cur || cur.status !== 'playing') return;
+    const { duration } = cur.track;
+    if (cur.audio) {
+      // MediaRecorder files can report Infinity, so fall back to the stored length.
+      const total = Number.isFinite(cur.audio.duration) ? cur.audio.duration : duration;
+      cur.progress = clamp(cur.audio.currentTime / total, 0, 1);
+    } else {
+      const elapsed = cur.offset + (performance.now() - cur.startedAt) / 1000;
+      // Speech length is an estimate: wait for onend, with a generous cut-off.
+      cur.progress = clamp(elapsed / duration, 0, cur.speaking ? .98 : 1);
+      if (cur.speaking ? elapsed > duration * 2 : elapsed >= duration) return finish();
+    }
+    emit();
+    frame = requestAnimationFrame(tick);
+  }
+
+  function speak(myToken) {
+    const full = cur.track.text;
+    // Resume from the word where we paused.
+    const from = cur.progress ? full.lastIndexOf(' ', Math.floor(full.length * cur.progress)) + 1 : 0;
+    const utterance = new SpeechSynthesisUtterance(full.slice(from));
+    utterance.lang = cur.track.languageCode || currentLanguage();
+    utterance.onend = () => { if (myToken === token) finish(); };
+    utterance.onerror = () => { if (myToken === token && cur) cur.speaking = false; };
+    cur.speaking = true;
+    speechSynthesis.speak(utterance);
+  }
+
+  async function start() {
+    const myToken = ++token;
+    cur.status = 'playing';
+    emit();
+
+    let src = cur.audio ? cur.audio.src : cur.track.audio;
+    if (!cur.audio && src && src.startsWith('/api/media/')) {
+      try {
+        const authToken = window.FamdayAuth ? await window.FamdayAuth.getIdToken() : null;
+        const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+        const resp = await fetch(src, { headers });
+        if (!resp.ok) throw new Error('Could not load voice note.');
+        const blob = await resp.blob();
+        if (myToken !== token) return;
+        revokeObjectUrl(cur);
+        src = URL.createObjectURL(blob);
+        cur.objectUrl = src;
+      } catch (err) {
+        if (myToken === token) { console.warn(err); toast('Could not load voice note.'); finish(); }
+        return;
+      }
+      if (myToken !== token) return;
+    } else if (!cur.audio && !src && SarvamTTS.enabled) {
+      const lang = cur.track.languageCode || currentLanguage();
+      const voiceSpeaker = cur.track.speaker || voiceCatalog?.speakersByLanguage?.[lang] || CONFIG.tts.speakers[0].id;
+      try { src = await SarvamTTS.synthesize(cur.track.text, voiceSpeaker, lang); }
+      catch (err) { console.warn(err); toast(err.message || 'Sarvam voice is unavailable. Using the device voice.'); }
+      if (myToken !== token) return;   // user moved on while we waited
+    }
+
+    if (src) {
+      if (!cur.audio) {
+        cur.audio = new Audio(src);
+        cur.audio.onended = finish;   // a paused, replaced track never fires this
+      }
+      try { await cur.audio.play(); }
+      catch (_) { if (myToken === token) { toast('The browser blocked audio. Tap play again.'); finish(); } return; }
+      if (myToken !== token) return;
+    } else if ('speechSynthesis' in window) {
+      speak(myToken);
+    }
+    cur.offset = cur.progress * cur.track.duration;
+    cur.startedAt = performance.now();
+    frame = requestAnimationFrame(tick);
+  }
+
+  return {
+    onChange(fn) { listeners.add(fn); },
+    stateOf(id) {
+      return cur && cur.track.id === id
+        ? { playing: cur.status === 'playing', progress: cur.progress }
+        : { playing: false, progress: 0 };
+    },
+    toggle(track) {
+      if (cur && cur.track.id === track.id) {
+        if (cur.status === 'playing') { haltOutput(); cur.status = 'paused'; emit(); }
+        else start();
+        return;
+      }
+      haltOutput();
+      revokeObjectUrl(cur);
+      cur = { track, status: 'playing', progress: 0, objectUrl: null };
+      start();
+    },
+    stop() { if (cur) finish(); }
+  };
+})();
+
+/* ======================================================================
+   [J7] VOICE RECORDER - MediaRecorder wrapper
+   start(onLevel, onDone) -> onDone({ audio: dataURL, duration, peaks })
+   ====================================================================== */
+const Recorder = (() => {
+  let session = null;
+
+  const toDataUrl = blob => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
+  function release(s) {
+    clearInterval(s.timer);
+    s.stream?.getTracks().forEach(t => t.stop());
+    s.ctx?.close().catch(() => {});
+  }
+
+  return {
+    get supported() { return Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder); },
+
+    async start(onLevel, onDone) {
+      const s = session = { levels: [] };
+      try {
+        s.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        if (session === s) session = null;
+        throw err;
+      }
+      if (session !== s) return release(s);   // cancelled during the permission prompt
+
+      // Level meter. The recording still works if Web Audio is unavailable.
+      let analyser = null;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        s.ctx = new AudioCtx();
+        analyser = s.ctx.createAnalyser();
+        analyser.fftSize = 256;
+        s.ctx.createMediaStreamSource(s.stream).connect(analyser);
+      }
+      const samples = new Uint8Array(analyser ? analyser.fftSize : 0);
+      const chunks = [];
+      const began = performance.now();
+
+      s.recorder = new MediaRecorder(s.stream, { audioBitsPerSecond: 32000 }); // small enough for localStorage
+      s.recorder.ondataavailable = e => chunks.push(e.data);
+      s.recorder.onstop = async () => {
+        release(s);
+        if (session !== s) return;            // cancelled: drop the audio
+        session = null;
+        const duration = clamp((performance.now() - began) / 1000, 1, CONFIG.maxRecordSeconds);
+        const audio = await toDataUrl(new Blob(chunks, { type: s.recorder.mimeType }));
+        // Reduce the live levels to 40 bars for the card waveform.
+        const peaks = Array.from({ length: 40 }, (_, i) =>
+          Math.max(.12, s.levels[Math.floor(i * s.levels.length / 40)] || .12));
+        onDone({ audio, duration: Math.round(duration), peaks });
+      };
+      s.recorder.start();
+
+      s.timer = setInterval(() => {
+        const seconds = (performance.now() - began) / 1000;
+        let level = .12;
+        if (analyser) {
+          analyser.getByteTimeDomainData(samples);
+          const rms = Math.sqrt(samples.reduce((sum, v) => sum + ((v - 128) / 128) ** 2, 0) / samples.length);
+          level = +clamp(rms * 4, .08, 1).toFixed(2);
+        }
+        s.levels.push(level);
+        onLevel(level, seconds);
+        if (seconds >= CONFIG.maxRecordSeconds) this.stop();
+      }, 100);
+    },
+    stop()   { if (session?.recorder?.state === 'recording') session.recorder.stop(); },
+    cancel() {
+      const s = session;
+      session = null;
+      if (!s) return;
+      if (s.recorder?.state === 'recording') s.recorder.stop();
+      release(s);
+    }
+  };
+})();
+
+/* ======================================================================
+   [J8] 3D CAROUSEL - knows nothing about pulses; it only moves elements
+   `pos` is a float card index. A spring pulls it toward `target`, and
+   render() places each card on an arc from (cardIndex - pos).
+   ====================================================================== */
+class Carousel {
+  constructor(stage, { onChange }) {
+    this.stage = stage;
+    this.onChange = onChange;
+    this.cards = [];
+    this.pos = this.target = this.velocity = 0;
+    this.index = -1;
+    this.frame = 0;
+    this.drag = null;
+    this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    this.bindPointer();
+    this.bindWheel();
+    this.bindKeys();
+    window.addEventListener('resize', () => { this.measure(); this.render(); });
+  }
+
+  get count() { return this.cards.length; }
+
+  setCards(cards, startAt = 0) {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.cards = cards;
+    this.stage.replaceChildren(...cards);
+    this.pos = this.target = clamp(startAt, 0, cards.length - 1);
+    this.velocity = 0;
+    this.index = -1;
+    this.measure();
+    this.render();
+  }
+
+  /** Geometry of the arc. Tune `step` (degrees between cards) and the 0.99 spacing here. */
+  measure() {
+    const width = this.cards[0]?.offsetWidth || 320;
+    this.step = (window.innerWidth < 700 ? 28 : 23) * Math.PI / 180;
+    this.radius = width * .99 / Math.sin(this.step);
+    this.spacing = width * .99;              // drag pixels per card
+  }
+
+  /** Shortest signed distance from `from` to card i on the loop. */
+  offsetOf(i, from) {
+    const n = this.count;
+    return mod(i - from + n / 2, n) - n / 2;
+  }
+
+  render() {
+    const lean = this.reduced.matches ? 0 : clamp(this.velocity * 1.4, -7, 7);
+    this.cards.forEach((card, i) => {
+      const off = this.offsetOf(i, this.pos);
+      const dist = Math.abs(off);
+      const opacity = clamp(3 - dist, 0, 1);
+      card.style.visibility = opacity ? 'visible' : 'hidden';
+      if (!opacity) return;
+      const angle = off * this.step;
+      const x = Math.sin(angle) * this.radius;
+      const z = (Math.cos(angle) - 1) * this.radius;
+      card.style.transform = `translate3d(${x}px, 0, ${z}px) rotateY(${angle * 180 / Math.PI + lean}deg)`;
+      card.style.opacity = opacity;
+      card.style.zIndex = 100 - Math.round(dist * 10);
+      card.querySelector('.card__shade').style.opacity = Math.min(dist * .42, .8);
+    });
+
+    const count = this.count;
+    if (!count) return;
+    const index = mod(Math.round(this.pos), count);
+    if (index !== this.index) {
+      this.index = index;
+      this.cards.forEach((card, i) => {
+        const active = i === index;
+        card.classList.toggle('is-active', active);
+        card.setAttribute('aria-hidden', String(!active));
+        if (card.firstElementChild) card.firstElementChild.inert = !active;   // side cards are not tabbable
+      });
+      this.onChange(index);
+    }
+  }
+
+  /** Critically damped spring; runs only while something is moving. */
+  animate() {
+    if (this.reduced.matches) {
+      this.pos = this.target;
+      this.velocity = 0;
+      return this.render();
+    }
+    if (this.frame) return;
+    let last = performance.now();
+    const loop = now => {
+      const dt = clamp((now - last) / 1000, 0, .032);
+      last = now;
+      const stiffness = 130;
+      const damping = 2 * Math.sqrt(stiffness);
+      for (let i = 0; i < 2; i++) {             // two sub-steps for stability
+        this.velocity += (stiffness * (this.target - this.pos) - damping * this.velocity) * (dt / 2);
+        this.pos += this.velocity * (dt / 2);
+      }
+      const settled = Math.abs(this.target - this.pos) < .001 && Math.abs(this.velocity) < .01;
+      if (settled) { this.pos = this.target; this.velocity = 0; }
+      this.render();
+      this.frame = settled ? 0 : requestAnimationFrame(loop);
+    };
+    this.frame = requestAnimationFrame(loop);
+  }
+
+  goTo(i) { this.target = Math.round(this.pos + this.offsetOf(i, this.pos)); this.animate(); }
+  move(delta) { this.target = Math.round(this.target) + delta; this.animate(); }
+
+  bindPointer() {
+    const stage = this.stage;
+    let swallowClick = false;
+
+    stage.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      swallowClick = false;
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, active: false, samples: [] };
+    });
+
+    stage.addEventListener('pointermove', e => {
+      const d = this.drag;
+      if (!d || e.pointerId !== d.id) return;
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (!d.active) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { this.drag = null; return; } // page scroll
+        if (Math.abs(dx) < 7) return;
+        d.active = true;
+        d.from = this.pos;
+        d.x = e.clientX;
+        d.samples.push({ t: performance.now(), p: d.from });
+        cancelAnimationFrame(this.frame);
+        this.frame = 0;
+        stage.setPointerCapture(e.pointerId);
+        stage.classList.add('is-dragging');
+        return;
+      }
+      this.pos = this.target = d.from - (e.clientX - d.x) / this.spacing;
+      const now = performance.now();
+      d.samples.push({ t: now, p: this.pos });
+      while (now - d.samples[0].t > 100) d.samples.shift();
+      const first = d.samples[0];
+      this.velocity = now > first.t ? (this.pos - first.p) / ((now - first.t) / 1000) : 0;
+      this.render();
+    });
+
+    const release = e => {
+      const d = this.drag;
+      if (!d || e.pointerId !== d.id) return;
+      this.drag = null;
+      if (!d.active) return;
+      swallowClick = true;
+      stage.classList.remove('is-dragging');
+      // A pointer that rested before lifting has no momentum.
+      const newest = d.samples[d.samples.length - 1];
+      if (!newest || performance.now() - newest.t > 80) this.velocity = 0;
+      this.velocity = clamp(this.velocity, -8, 8);
+      this.target = Math.round(this.pos + this.velocity * .18);   // momentum, then snap
+      this.animate();
+    };
+    stage.addEventListener('pointerup', release);
+    stage.addEventListener('pointercancel', release);
+
+    // Capture phase: eat the click that ends a drag; click a side card to focus it.
+    stage.addEventListener('click', e => {
+      if (swallowClick) { swallowClick = false; e.stopPropagation(); e.preventDefault(); return; }
+      const card = e.target.closest('.card');
+      if (card && !card.classList.contains('is-active')) {
+        e.stopPropagation();
+        this.goTo(this.cards.indexOf(card));
+      }
+    }, true);
+  }
+
+  /**
+   * Wheel / trackpad. Sideways always rotates. Up/down rotates too, but hands
+   * the scroll back to the page at the first and last card, and never grabs a
+   * scroll gesture that began outside the carousel.
+   */
+  bindWheel() {
+    let idle = 0;
+    let lastPageWheel = -1000;
+    let direction = 0;
+
+    window.addEventListener('wheel', e => {
+      if (!this.stage.contains(e.target)) lastPageWheel = performance.now();
+    }, { passive: true });
+
+    this.stage.addEventListener('wheel', e => {
+      if (e.ctrlKey) return;                              // pinch zoom
+      const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey;
+      const raw = sideways ? (e.deltaX || e.deltaY) : e.deltaY;
+      if (!raw) return;
+      if (!sideways) {
+        const now = performance.now();
+        // Bring the looping position back into one lap before testing the ends.
+        const lap = Math.floor((this.target + .5) / this.count) * this.count;
+        this.target -= lap;
+        this.pos -= lap;
+        const atEnd = raw > 0 ? this.target >= this.count - 1 : this.target <= 0;
+        if (now - lastPageWheel < 250 || atEnd) { lastPageWheel = now; return; }
+      }
+      e.preventDefault();
+      const pixels = raw * (e.deltaMode === 1 ? 32 : 1);  // Firefox reports lines
+      direction = Math.sign(pixels);
+      let next = this.target + clamp(pixels, -140, 140) / 240;
+      if (!sideways) next = clamp(next, 0, this.count - 1);
+      this.target = next;
+      this.animate();
+      clearTimeout(idle);
+      idle = setTimeout(() => {                           // snap when the gesture ends
+        this.target = direction > 0 ? Math.ceil(this.target - .15) : Math.floor(this.target + .15);
+        this.animate();
+      }, 130);
+    }, { passive: false });
+  }
+
+  bindKeys() {
+    this.stage.addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft') this.move(-1);
+      else if (e.key === 'ArrowRight') this.move(1);
+      else if (e.key === 'Home') this.goTo(0);
+      else if (e.key === 'End') this.goTo(this.count - 1);
+      else return;
+      e.preventDefault();
+    });
+  }
+}
+
+/* ======================================================================
+   [J9] VIEWS - turn data into DOM
+   ====================================================================== */
+let appMode = 'demo';          // 'demo' when signed out, 'real' when signed in
+let profileData = null;        // response from GET /api/me
+let realPulses = [];           // sent pulses from DB (real mode)
+let realStreaks = null;        // response from GET /api/streaks (real mode)
+let voiceCatalog = null;       // response from GET /api/tts/voices (real mode)
+const translationMap = new Map();  // `${key}|${lang}` -> { text, speaker, lang }
+const translatedActive = new Set(); // card/entry IDs currently showing translated text
+let members = DEMO_MEMBERS;
+let archive = DEMO_ARCHIVE;
+let cardItems = [];
+let carousel;
+let pendingInviteCode = new URLSearchParams(window.location.search).get('invite') || '';
+
+const currentLanguage = () => profileData?.user?.preferredLanguage || CONFIG.tts.languageCode;
+const activePulses = () => (appMode === 'real' ? realPulses : Store.data.pulses);
+const memberById = id => members.find(m => m.id === id);
+const recipientName = to => (to === 'family' ? 'Whole Family' : memberById(to)?.name || 'Family');
+const recipientTag = to => (to === 'family' ? 'Everyone' : memberById(to)?.tag || 'Family');
+const MAX_AUDIO_BYTES = 1048576;
+const langLabel = code => LANGUAGE_OPTIONS.find(l => l.code === code)?.label || code;
+
+function dataUrlByteSize(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  if (comma === -1) return 0;
+  const b64 = dataUrl.slice(comma + 1);
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.floor((b64.length * 3) / 4) - padding;
+}
+
+/** View model: your sent pulses (newest first), then each member's latest. */
+function buildCardItems() {
+  const now = new Date();
+  const lang = currentLanguage();
+  const sent = activePulses().map(p => {
+    const baseText = p.transcript || p.text || '';
+    const tr = translatedActive.has(p.id) ? translationMap.get(`${p.id}|${lang}`) : null;
+    const shownQuote = tr ? tr.text : (baseText || 'Voice note');
+    return {
+      id: p.id, pulseId: p.id, sent: true, name: 'You', tag: `To ${recipientTag(p.to)}`,
+      city: 'Your time', tz: null,
+      status: `Sent ${relativeDay(new Date(p.createdAt), now)}`, isNew: false,
+      callId: p.to === 'family' ? null : (memberById(p.to) ? p.to : null),
+      originalText: baseText,
+      transcript: p.transcript || null,
+      sourceLanguage: p.sourceLanguage || null,
+      translated: Boolean(tr),
+      track: {
+        id: p.id,
+        text: tr ? tr.text : (p.transcript || p.spokenText || p.text),
+        duration: p.duration,
+        audio: tr ? null : p.audio,
+        speaker: tr ? tr.speaker : p.speaker,
+        languageCode: tr ? tr.lang : (p.sourceLanguage || lang)
+      },
+      quote: shownQuote, peaks: p.peaks || peaksFor(p.id), recorded: Boolean(p.audio)
+    };
+  });
+
+  const received = members.map(m => {
+    const id = `latest-${m.id}`;
+    if (appMode === 'real') {
+      const hasPulse = Boolean(m.latestPulseId);
+      const heardKey = hasPulse ? `pulse-${m.latestPulseId}` : id;
+      const calledAt = m.latestCallAt || null;
+      const pulseAt = m.latestPulseAt || null;
+      const heardAt = Store.data.heard[heardKey];
+      const pulseNewerThanCall = pulseAt && (!calledAt || new Date(pulseAt) > new Date(calledAt));
+      const isNew = Boolean(hasPulse && !heardAt && pulseNewerThanCall);
+      let status = 'No pulse yet';
+      if (calledAt && !pulseNewerThanCall) status = `Called ${relativeDay(new Date(calledAt), now)}`;
+      else if (isNew) status = 'New voice pulse';
+      else if (hasPulse) status = `Heard ${relativeDay(new Date(heardAt || pulseAt || now), now)}`;
+      const baseText = hasPulse ? (m.transcript || m.text || '') : '';
+      const tr = hasPulse && translatedActive.has(id) ? translationMap.get(`${m.latestPulseId}|${lang}`) : null;
+      const quote = tr ? tr.text : (hasPulse ? (baseText || 'Voice note') : 'No pulse yet');
+      return {
+        id, pulseId: m.latestPulseId || null, heardKey, sent: false, name: m.name, tag: m.tag, city: m.city, tz: m.tz,
+        status, isNew,
+        callId: m.id,
+        originalText: baseText,
+        transcript: m.transcript || null,
+        sourceLanguage: m.sourceLanguage || null,
+        translated: Boolean(tr),
+        track: {
+          id,
+          text: tr ? tr.text : baseText,
+          duration: m.duration || estimateSeconds(quote),
+          audio: tr ? null : m.audio,
+          speaker: tr ? tr.speaker : m.speaker,
+          languageCode: tr ? tr.lang : (m.sourceLanguage || lang)
+        },
+        quote,
+        peaks: m.peaks || peaksFor(m.latestPulseId || m.id),
+        recorded: Boolean(m.audio)
+      };
+    }
+
+    const calledAt = Store.data.contacts[m.id]?.calledAt;
+    const seeded = new Date(new Date(Store.data.seededAt).getTime() - (m.daysAgo || 0) * DAY_MS);
+    const heardAt = Store.data.heard[id];
+    const isNew = !calledAt && m.contact === 'new' && !heardAt;
+    const when = new Date(calledAt || heardAt || seeded);
+    const verb = calledAt || m.contact === 'called' ? 'Called' : m.contact === 'new' ? 'Heard' : 'Messaged';
+    return {
+      id, pulseId: null, heardKey: id, sent: false, name: m.name, tag: m.tag, city: m.city, tz: m.tz,
+      status: isNew ? 'New voice pulse' : `${verb} ${relativeDay(when, now)}`, isNew,
+      callId: m.id,
+      originalText: m.text || '',
+      transcript: null,
+      sourceLanguage: null,
+      translated: false,
+      track: { id, text: m.text || '', duration: estimateSeconds(m.text || ''), audio: m.audio, speaker: m.speaker },
+      quote: m.text || 'No pulse yet', peaks: peaksFor(m.id), recorded: Boolean(m.audio)
+    };
+  });
+  return [...sent, ...received];
+}
+
+function createEmptyCircleCard() {
+  const hasCircle = Boolean(profileData?.circle);
+  const title = hasCircle ? profileData.circle.name : 'Start your circle';
+  const copy = hasCircle
+    ? 'This real circle is empty. Add your first family member or copy an invite link to get started.'
+    : 'Create a private, empty family circle—no demo names included—then invite the people you love.';
+  return h('article', { class: 'card is-active', 'data-id': 'empty-circle', 'aria-label': title },
+    h('div', { class: 'card__body' },
+      h('div', { class: 'card__top' }, h('span', { class: 'tag micro' }, hasCircle ? 'Empty Circle' : 'Welcome')),
+      h('h3', {}, title),
+      h('div', { class: 'card__quote' }, h('p', {}, copy)),
+      h('div', { class: 'card__actions is-two' },
+        h('button', { type: 'button', class: 'btn btn--primary', 'data-action': 'account' }, hasCircle ? 'Manage Circle' : 'Create Circle'),
+        hasCircle ? h('button', { type: 'button', class: 'btn', 'data-action': 'compose' }, 'Send Pulse') : null)),
+    h('div', { class: 'card__shade' }));
+}
+
+function createWaveform(peaks) {
+  const layer = extra => h('div', { class: `wave__layer ${extra}` },
+    ...peaks.map(p => h('span', { style: `height:${Math.round(p * 100)}%` })));
+  return h('div', { class: 'wave', 'aria-hidden': 'true' }, layer(''), layer('wave__layer--played'));
+}
+
+function createPlaceLine(item) {
+  const el = h('span', { class: 'card__place micro', 'data-tz': item.tz || 'local', 'data-city': item.city });
+  fillPlaceLine(el);
+  return el;
+}
+function fillPlaceLine(el) {
+  const { tz, city } = el.dataset;
+  const time = localTime(tz === 'local' ? null : tz);
+  el.title = time.awake ? 'A good time to call' : 'Probably asleep';
+  el.replaceChildren(icon(time.awake ? 'sun' : 'moon'), `${city} ${time.label}`,
+    h('span', { class: 'sr-only' }, `, ${el.title}`));
+}
+
+function actionButton(action, label, iconName, extra = '', filled = false) {
+  return h('button', { type: 'button', class: `btn ${extra}`, 'data-action': action },
+    iconName ? icon(iconName, filled) : null, h('span', {}, label));
+}
+
+function createPulseCard(item) {
+  const second = item.sent
+    ? actionButton('delete', 'Delete', 'trash')
+    : actionButton('reply', 'Reply', 'reply');
+  const voice = item.translated
+    ? `Translated · ${langLabel(currentLanguage())}`
+    : item.recorded
+      ? (item.transcript ? `Transcript · ${item.sourceLanguage ? langLabel(item.sourceLanguage) : 'Voice note'}` : 'Voice note')
+      : `Voice: ${CONFIG.tts.displayName}${SarvamTTS.enabled ? '' : ' (device demo)'}`;
+  const tools = [];
+  if (appMode === 'real') {
+    if (item.recorded && item.pulseId && !item.transcript) {
+      tools.push(h('button', { type: 'button', class: 'meta-btn', 'data-action': 'transcribe' }, 'Transcribe'));
+    }
+    if (item.originalText && item.originalText !== 'Voice note') {
+      tools.push(h('button', {
+        type: 'button',
+        class: `meta-btn${item.translated ? ' is-active' : ''}`,
+        'data-action': 'translate'
+      }, item.translated ? 'Original' : 'Translate'));
+    }
+  }
+
+  return h('article', { class: 'card', 'data-id': item.id, 'aria-label': `${item.name}, ${item.tag}` },
+    h('div', { class: 'card__body' },
+      h('div', { class: 'card__top' }, h('span', { class: 'tag micro' }, item.tag), createPlaceLine(item)),
+      h('h3', {}, item.name),
+      h('p', { class: `card__status${item.isNew ? ' is-new' : ''}` },
+        item.isNew ? h('span', { class: 'dot dot--live' }) : null, item.status),
+      h('div', { class: 'card__quote' }, h('p', {}, item.quote)),
+      h('div', { class: 'player', 'data-player': item.id },
+        h('button', { type: 'button', class: 'player__toggle', 'data-action': 'play', 'aria-label': 'Play' }, icon('play', true)),
+        createWaveform(item.peaks),
+        h('span', { class: 'player__time micro' }, formatDuration(item.track.duration))),
+      h('div', { class: 'voice-meta' },
+        h('p', { class: 'voice-label micro' }, voice),
+        tools.length ? h('div', { class: 'voice-tools' }, ...tools) : null),
+      h('div', { class: `card__actions${item.callId ? '' : ' is-two'}` },
+        actionButton('play', 'Play Pulse', 'play', '', true),
+        second,
+        item.callId ? actionButton('call', 'Call Now', null, 'btn--primary') : null)),
+    h('div', { class: 'card__shade' }));
+}
+
+/** Rebuild the carousel. Pass the card id that should end up centred. */
+function renderCarousel(focusId) {
+  cardItems = buildCardItems();
+  if (cardItems.length === 0) {
+    carousel.setCards([createEmptyCircleCard()], 0);
+    $('#counter').textContent = '0 pulses';
+    $('#pager').replaceChildren();
+    return;
+  }
+  const at = Math.max(0, cardItems.findIndex(c => c.id === focusId));
+  carousel.setCards(cardItems.map(createPulseCard), at);
+  syncPlayers();
+}
+
+function renderPager(index) {
+  const pager = $('#pager');
+  const n = carousel.count;
+  const item = cardItems[index];
+  if (!item) {
+    pager.replaceChildren();
+    $('#counter').textContent = '0 pulses';
+    return;
+  }
+  const visible = Math.min(n, 9);                 // at most 9 dots, sliding
+  const first = clamp(index - 4, 0, n - visible);
+  pager.replaceChildren(...Array.from({ length: visible }, (_, i) =>
+    h('i', { class: first + i === index ? 'is-on' : '' })));
+  pager.setAttribute('aria-valuemax', n);
+  pager.setAttribute('aria-valuenow', index + 1);
+  pager.setAttribute('aria-valuetext', `${item.name}, ${item.tag}`);
+  $('#counter').textContent = `${index + 1} of ${n}`;
+  $('#announcer').textContent = `${item.name}, ${item.tag}. ${item.status}.`;
+}
+
+/** Push player state into every visible player and play button. */
+function syncPlayers() {
+  document.querySelectorAll('[data-player]').forEach(player => {
+    const id = player.dataset.player;
+    const { playing, progress } = Player.stateOf(id);
+    const host = player.closest('.card, .entry');
+    const played = $('.wave__layer--played', player);
+    if (played) played.style.clipPath = `inset(0 ${100 - progress * 100}% 0 0)`;
+    if (player.dataset.playing === String(playing)) return;   // icons change rarely
+    player.dataset.playing = String(playing);
+    host.querySelectorAll('[data-action="play"]').forEach(btn => {
+      const label = $('span', btn);
+      btn.replaceChildren(icon(playing ? 'pause' : 'play', true));
+      if (label) btn.append(h('span', {}, playing ? 'Pause' : 'Play Pulse'));
+      else btn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    });
+  });
+}
+
+/* ---- This Sunday strip ---- */
+function renderSunday() {
+  const now = new Date();
+  const thisSunday = appMode === 'real' && realStreaks?.thisSunday
+    ? new Date(realStreaks.thisSunday)
+    : sundayOf(now);
+  const firstSunday = sundayOf(new Date(Store.data.seededAt));
+
+  let done;
+  let streak = 0;
+  let sent = false;
+
+  if (appMode === 'real') {
+    done = new Set(Array.isArray(realStreaks?.completedSundays) ? realStreaks.completedSundays : []);
+    streak = Number.isFinite(realStreaks?.streakWeeks) ? realStreaks.streakWeeks : 0;
+    sent = Boolean(realStreaks?.sentThisSunday);
+  } else {
+    done = new Set([1, 2, 3, 4].map(n => dayKey(addWeeks(firstSunday, -n))));
+    activePulses().forEach(p => done.add(dayKey(sundayOf(new Date(p.createdAt)))));
+    let week = done.has(dayKey(thisSunday)) ? thisSunday : addWeeks(thisSunday, -1);
+    while (done.has(dayKey(week))) { streak++; week = addWeeks(week, -1); }
+    sent = done.has(dayKey(thisSunday));
+  }
+
+  const daysLeft = Math.round((thisSunday - new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12)) / DAY_MS);
+  const due = daysLeft === 0 ? 'today' : daysLeft === 1 ? 'tomorrow' : `in ${daysLeft} days`;
+  $('#streak').textContent = streak ? `${streak} Sunday${streak > 1 ? 's' : ''} in a row` : 'Start a new streak';
+  $('#sundayNote').textContent = sent
+    ? 'Your check-in for this week is sent.'
+    : `Check-in is due ${due}, ${formatDate(thisSunday)}.`;
+
+  $('#strip').replaceChildren(...[-4, -3, -2, -1, 0, 1, 2, 3].map(n => {
+    const date = addWeeks(thisSunday, n);
+    const complete = done.has(dayKey(date));
+    const state = complete ? 'Checked in' : n < 0 ? 'Missed' : n === 0 ? 'Due' : 'Upcoming';
+    const cls = ['week', complete && 'is-done', n === 0 && 'is-current', n > 0 && 'is-future'].filter(Boolean).join(' ');
+    return h('li', { class: cls },
+      h('span', { class: 'micro' }, n === 0 ? 'This week' : 'Sunday'),
+      h('strong', {}, formatDate(date)),
+      h('span', { class: 'week__state micro' }, state));
+  }));
+
+  // Centre the current week without scrolling the page.
+  const strip = $('#strip');
+  const current = $('.is-current', strip);
+  strip.scrollLeft = current.offsetLeft - strip.offsetLeft - (strip.clientWidth - current.offsetWidth) / 2;
+}
+
+/* ---- Archive grid ---- */
+function buildArchiveItems() {
+  if (appMode === 'real') {
+    const firstSunday = sundayOf(new Date());
+    const lang = currentLanguage();
+    return archive.map(a => {
+      const from = memberById(a.from);
+      const who = a.isMine
+        ? `You to ${recipientName(a.to)}`
+        : (from ? `${from.name}, ${from.tag}` : 'Family');
+      const date = a.createdAt ? new Date(a.createdAt) : addWeeks(firstSunday, -(a.weeksAgo || 0));
+      const baseText = a.transcript || a.text || '';
+      const tr = translatedActive.has(a.id) ? translationMap.get(`${a.id}|${lang}`) : null;
+      const text = tr ? tr.text : (baseText || 'Voice note');
+      return {
+        id: a.id,
+        pulseId: a.id,
+        who,
+        date,
+        title: a.title || (a.audio ? 'Voice note' : 'Weekly pulse'),
+        text,
+        originalText: baseText,
+        transcript: a.transcript || null,
+        sourceLanguage: a.sourceLanguage || null,
+        recorded: Boolean(a.audio),
+        translated: Boolean(tr),
+        track: {
+          id: a.id,
+          text: tr ? tr.text : (a.spokenText || text),
+          duration: a.duration || estimateSeconds(text),
+          audio: tr ? null : a.audio,
+          speaker: tr ? tr.speaker : (a.speaker || from?.speaker),
+          languageCode: tr ? tr.lang : (a.sourceLanguage || lang)
+        }
+      };
+    });
+  }
+
+  const firstSunday = sundayOf(new Date(Store.data.seededAt));
+  const mine = activePulses().map(p => ({
+    id: `arc-${p.id}`, pulseId: null, who: `You to ${recipientName(p.to)}`, date: new Date(p.createdAt),
+    title: p.audio ? 'Your voice note' : 'Your update', text: p.text || 'Voice note',
+    originalText: p.text || '', transcript: null, sourceLanguage: null, recorded: Boolean(p.audio), translated: false,
+    track: { id: `arc-${p.id}`, text: p.spokenText || p.text, duration: p.duration, audio: p.audio, speaker: p.speaker }
+  }));
+  const past = archive.map(a => {
+    const from = memberById(a.from);
+    return {
+      id: a.id, pulseId: null, who: from ? `${from.name}, ${from.tag}` : 'Family', date: addWeeks(firstSunday, -a.weeksAgo),
+      title: a.title, text: a.text,
+      originalText: a.text, transcript: null, sourceLanguage: null, recorded: Boolean(a.audio), translated: false,
+      track: { id: a.id, text: a.text, duration: estimateSeconds(a.text), audio: a.audio, speaker: from?.speaker }
+    };
+  });
+  return [...mine, ...past];
+}
+
+let archiveItems = [];
+function renderArchive() {
+  archiveItems = buildArchiveItems();
+  if (appMode === 'real' && archiveItems.length === 0) {
+    $('#grid').replaceChildren(
+      h('article', { class: 'entry' },
+        h('h3', {}, 'No pulses yet'),
+        h('p', {}, 'Sent and received pulses from your circle will appear here.')));
+    return;
+  }
+  $('#grid').replaceChildren(...archiveItems.map(item => {
+    const tools = [];
+    if (appMode === 'real') {
+      if (item.recorded && item.pulseId && !item.transcript) {
+        tools.push(h('button', { type: 'button', class: 'meta-btn', 'data-action': 'transcribe' }, 'Transcribe'));
+      }
+      if (item.originalText && item.originalText !== 'Voice note') {
+        tools.push(h('button', {
+          type: 'button',
+          class: `meta-btn${item.translated ? ' is-active' : ''}`,
+          'data-action': 'translate'
+        }, item.translated ? 'Original' : 'Translate'));
+      }
+    }
+    return h('article', { class: 'entry', 'data-id': item.id },
+      h('div', { class: 'entry__top' },
+        h('time', { class: 'micro', datetime: item.date.toISOString() }, formatDate(item.date)),
+        h('span', { class: 'badge micro', title: 'Audio length' }, formatDuration(item.track.duration))),
+      h('h3', {}, item.title),
+      h('p', {}, item.text),
+      h('div', { class: 'entry__foot', 'data-player': item.id },
+        h('div', { class: 'voice-tools' },
+          h('span', { class: 'micro' }, item.who),
+          ...tools),
+        h('button', { type: 'button', class: 'btn btn--icon', 'data-action': 'play', 'aria-label': 'Play' }, icon('play', true))));
+  }));
+  syncPlayers();
+}
+
+function renderAll(focusId = cardItems[carousel.index]?.id) {
+  renderCarousel(focusId);
+  renderSunday();
+  renderArchive();
+}
+
+/* ---- Toast ---- */
+let toastTimer = 0;
+function toast(message, actionLabel, onAction) {
+  const el = $('#toast');
+  clearTimeout(toastTimer);
+  el.replaceChildren(h('span', {}, message));
+  if (actionLabel) {
+    const button = h('button', { type: 'button' }, actionLabel);
+    button.onclick = () => { el.hidden = true; onAction(); };
+    el.append(button);
+  }
+  el.hidden = false;
+  toastTimer = setTimeout(() => { el.hidden = true; }, actionLabel ? 6000 : 3200);
+}
+
+/* ======================================================================
+   [J10] COMPOSER + CALL SHEET
+   ====================================================================== */
+const Composer = (() => {
+  const dialog = $('#composer');
+  const to = $('#to');
+  const message = $('#message');
+  const speaker = $('#speaker');
+  const meter = $('#meter');
+  let note = null;          // finished recording
+  let recording = false;    // true from "Record" tap until audio is ready
+  const previewId = 'composer-preview';
+
+  meter.append(...Array.from({ length: 48 }, () => h('span')));
+
+  /** What the synthesized voice will say. */
+  function script() {
+    const m = memberById(to.value);
+    const name = !m ? 'everyone' : ['Mom', 'Dad'].includes(m.tag) ? m.tag : m.name;
+    return `Hi ${name}! ${message.value.trim() || 'Just checking in. I am thinking of you.'}`;
+  }
+
+  const previewTrack = () => ({
+    id: previewId,
+    text: script(),
+    duration: note ? note.duration : estimateSeconds(script()),
+    audio: note?.audio,
+    speaker: speaker.value
+  });
+
+  function setRecordButton() {
+    $('#record').replaceChildren(icon(recording ? 'stop' : 'mic'),
+      recording ? 'Stop recording' : note ? 'Record again' : 'Record a voice note');
+  }
+
+  function drawMeter(levels) {
+    const bars = meter.children;
+    for (let i = 0; i < bars.length; i++) {
+      const level = levels[levels.length - bars.length + i] ?? .08;
+      bars[i].style.transform = `scaleY(${level})`;
+    }
+  }
+
+  function refresh() {
+    const playing = Player.stateOf(previewId).playing;
+    $('#charCount').textContent = `${message.value.length} of 380 characters`;
+    $('#script').textContent = note ? 'Your recording will be sent as it is.' : script();
+    $('#preview').replaceChildren(icon(playing ? 'pause' : 'play', true),
+      playing ? 'Pause preview' : note ? 'Play recording' : 'Preview voice');
+    $('#discard').hidden = !note || recording;
+    speaker.disabled = Boolean(note);
+    $('#send').disabled = recording || !(note || message.value.trim());
+    setRecordButton();
+  }
+
+  function reset() {
+    note = null;
+    recording = false;
+    message.value = '';
+    $('#recTime').textContent = `0:00 / ${formatDuration(CONFIG.maxRecordSeconds)}`;
+    $('#recStatus').textContent = 'Optional. Up to 30 seconds.';
+    drawMeter([]);
+  }
+
+  async function toggleRecording() {
+    if (recording) return Recorder.stop();
+    if (!Recorder.supported) {
+      $('#recStatus').textContent = 'This browser cannot record audio. Type your update instead.';
+      return;
+    }
+    Player.stop();
+    const levels = [];
+    recording = true;
+    note = null;
+    $('#recStatus').textContent = 'Allow the microphone, then speak.';
+    refresh();
+    try {
+      await Recorder.start(
+        (level, seconds) => {
+          levels.push(level);
+          drawMeter(levels);
+          $('#recStatus').textContent = 'Recording';
+          $('#recTime').textContent = `${formatDuration(Math.floor(seconds))} / ${formatDuration(CONFIG.maxRecordSeconds)}`;
+        },
+        result => {
+          note = result;
+          recording = false;
+          $('#recStatus').textContent = 'Voice note ready.';
+          refresh();
+        });
+    } catch (_) {
+      recording = false;
+      $('#recStatus').textContent = 'Microphone is blocked. Allow it in browser settings, or type your update.';
+      refresh();
+    }
+  }
+
+  async function send(event) {
+    event.preventDefault();
+    if ($('#send').disabled) return;
+    const spokenText = script();
+    const pulse = {
+      id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      to: to.value,
+      text: message.value.trim(),
+      spokenText,
+      createdAt: new Date().toISOString(),
+      duration: note ? note.duration : estimateSeconds(spokenText),
+      audio: note?.audio || null,
+      peaks: note?.peaks || null,
+      speaker: speaker.value
+    };
+
+    if (appMode === 'real') {
+      if (!profileData?.circle) {
+        dialog.close();
+        CircleUI.open();
+        toast('Create your family circle first.');
+        return;
+      }
+      if (pulse.audio && dataUrlByteSize(pulse.audio) > MAX_AUDIO_BYTES) {
+        toast('Voice note is over 1 MB. Record a shorter update.');
+        return;
+      }
+      $('#send').disabled = true;
+      try {
+        await PulseAPI.savePulse(pulse);
+        dialog.close();
+        await refreshRealSession();
+        $('#family').scrollIntoView();
+        toast(`Pulse sent to ${recipientName(pulse.to)}`);
+      } catch (err) {
+        toast(err.message || 'Could not send pulse.');
+        $('#send').disabled = false;
+      }
+      return;
+    }
+
+    Store.data.pulses.unshift(pulse);
+
+    let warning = '';
+    if (!Store.save()) {
+      const audio = pulse.audio;
+      pulse.audio = null;
+      warning = Store.save() && audio ? 'Sent. Storage is full, so the audio lasts until you reload.'
+        : 'Sent, but this browser would not save it.';
+      pulse.audio = audio;
+    }
+
+    dialog.close();
+    renderAll(pulse.id);
+    carousel.pos = carousel.target = 1;
+    carousel.render();
+    carousel.goTo(0);
+    $('#family').scrollIntoView();
+    toast(warning || `Pulse sent to ${recipientName(pulse.to)}`);
+  }
+
+  to.addEventListener('change', () => { Player.stop(); refresh(); });
+  message.addEventListener('input', () => { Player.stop(); refresh(); });
+  speaker.addEventListener('change', () => { Player.stop(); refresh(); });
+  $('#record').addEventListener('click', toggleRecording);
+  $('#discard').addEventListener('click', () => { Player.stop(); note = null; $('#recStatus').textContent = 'Recording discarded.'; drawMeter([]); refresh(); });
+  $('#preview').addEventListener('click', () => Player.toggle(previewTrack()));
+  $('#composerForm').addEventListener('submit', send);
+  dialog.addEventListener('close', () => { Recorder.cancel(); recording = false; Player.stop(); });
+  Player.onChange(() => {
+    if (!dialog.open) return;
+    const playing = String(Player.stateOf(previewId).playing);
+    if ($('#preview').dataset.playing !== playing) { $('#preview').dataset.playing = playing; refresh(); }
+  });
+
+  return {
+    open(recipient = 'family') {
+      Player.stop();
+      reset();
+      to.replaceChildren(h('option', { value: 'family' }, 'Whole Family'),
+        ...members.map(m => h('option', { value: m.id }, `${m.name} (${m.tag})`)));
+      to.value = recipient;
+      speaker.replaceChildren(...CONFIG.tts.speakers.map(s => h('option', { value: s.id }, s.label)));
+      $('#voiceHint').textContent = SarvamTTS.enabled
+        ? `Spoken with Sarvam ${CONFIG.tts.displayName}.`
+        : `Demo mode uses your device's voice. Your choice applies once Sarvam ${CONFIG.tts.displayName} is connected.`;
+      refresh();
+      dialog.showModal();
+    }
+  };
+})();
+
+const CallSheet = (() => {
+  const dialog = $('#callSheet');
+  const phone = $('#phone');
+  const dial = $('#dial');
+  let member = null;
+
+  function updateDialLink() {
+    const number = phone.value.replace(/[^\d+]/g, '');
+    const valid = number.replace(/\D/g, '').length >= 7;
+    if (valid) dial.href = `tel:${number}`; else dial.removeAttribute('href');
+    dial.setAttribute('aria-disabled', String(!valid));
+    dial.style.opacity = valid ? 1 : .45;
+  }
+
+  phone.addEventListener('input', () => {
+    Store.contact(member.id).phone = phone.value.trim();
+    Store.save();
+    updateDialLink();
+  });
+  dial.addEventListener('click', () => { if (!dial.href) { phone.focus(); toast('Add a phone number first'); } });
+  $('#markCalled').addEventListener('click', async () => {
+    if (appMode === 'real') {
+      try {
+        await PulseAPI.logCall(member.id);
+        dialog.close();
+        await refreshRealSession();
+        toast(`Marked: you called ${member.name}`);
+      } catch (err) {
+        toast(err.message || 'Could not record call.');
+      }
+      return;
+    }
+    Store.contact(member.id).calledAt = new Date().toISOString();
+    Store.save();
+    dialog.close();
+    renderAll(`latest-${member.id}`);
+    toast(`Marked: you called ${member.name}`);
+  });
+
+  return {
+    open(id) {
+      member = memberById(id);
+      if (!member) return;
+      const time = localTime(member.tz);
+      $('#callTitle').textContent = `Call ${member.name}`;
+      $('#callContext').textContent = `It is ${time.label} in ${member.city}. ` +
+        (time.awake ? 'A good time to call.' : 'They are probably asleep.');
+      phone.value = Store.contact(member.id).phone || member.phone || '';
+      updateDialLink();
+      dialog.showModal();
+    }
+  };
+})();
+
+/* ======================================================================
+   [J10b] CIRCLE MANAGEMENT + INVITE LINKING (real mode)
+   ====================================================================== */
+const CircleUI = (() => {
+  const sheet = $('#circleSheet');
+  const body = $('#circleBody');
+  const inviteSheet = $('#inviteSheet');
+  const inviteBody = $('#inviteBody');
+  let editingId = null;
+
+  function makeLangSelect(current) {
+    const sel = h('select', { id: 'prefLang' },
+      ...LANGUAGE_OPTIONS.map(l => h('option', { value: l.code, selected: l.code === current }, l.label)));
+    const hintText = code => {
+      if (!voiceCatalog) return '';
+      return voiceCatalog.dedicatedLanguages?.includes(code)
+        ? `Uses a native ${langLabel(code)} voice for translated playback.`
+        : `No dedicated ${langLabel(code)} voice found; uses Sarvam's multilingual voice with ${langLabel(code)} pronunciation.`;
+    };
+    const hint = voiceCatalog ? h('p', { class: 'field__hint' }, hintText(current)) : null;
+    sel.addEventListener('change', async () => {
+      try {
+        await PulseAPI.updateLanguage(sel.value);
+        if (profileData?.user) profileData.user.preferredLanguage = sel.value;
+        CONFIG.tts.languageCode = sel.value;
+        translatedActive.clear();
+        Player.stop();
+        if (hint) hint.textContent = hintText(sel.value);
+        renderAll();
+        toast(`Preferred language set to ${langLabel(sel.value)}`);
+      } catch (err) { toast(err.message || 'Could not save language.'); }
+    });
+    return h('div', { class: 'field' }, h('label', { for: 'prefLang' }, 'Preferred language'), sel, hint);
+  }
+
+  function renderMemberForm(existing) {
+    const nameIn = h('input', { type: 'text', maxlength: '60', placeholder: 'e.g. Sunita', value: existing?.name || '' });
+    const tagIn = h('input', { type: 'text', maxlength: '40', placeholder: 'e.g. Mom, Brother', value: existing?.tag || '' });
+    const cityIn = h('input', { type: 'text', maxlength: '60', placeholder: 'e.g. Jaipur', value: existing?.city || '' });
+    const tzIn = h('input', { type: 'text', maxlength: '64', placeholder: 'Asia/Kolkata', value: existing?.tz || 'Asia/Kolkata' });
+    const phoneIn = h('input', { type: 'tel', maxlength: '30', placeholder: 'Optional phone with country code', value: existing?.phone || '' });
+    const submitBtn = h('button', { type: 'submit', class: 'btn btn--primary' }, existing ? 'Save changes' : 'Add member');
+    const cancelBtn = existing ? h('button', { type: 'button', class: 'btn' }, 'Cancel') : null;
+    if (cancelBtn) cancelBtn.onclick = () => { editingId = null; render(); };
+
+    const form = h('form', { class: 'invite-box' },
+      h('span', { class: 'micro' }, existing ? 'Edit member' : 'Add a family member'),
+      nameIn, tagIn, cityIn, tzIn, phoneIn,
+      h('div', { class: 'row row--end' }, cancelBtn, submitBtn));
+
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      submitBtn.disabled = true;
+      const payload = {
+        name: nameIn.value.trim(),
+        tag: tagIn.value.trim() || 'Family',
+        city: cityIn.value.trim(),
+        tz: tzIn.value.trim() || 'Asia/Kolkata',
+        phone: phoneIn.value.trim()
+      };
+      try {
+        if (existing) await PulseAPI.updateMember(existing.id, payload);
+        else await PulseAPI.addMember(payload);
+        editingId = null;
+        await refreshRealSession();
+        render();
+        toast(existing ? 'Member updated' : 'Member added');
+      } catch (err) {
+        toast(err.message || 'Could not save member.');
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+    return form;
+  }
+
+  function render() {
+    if (!profileData) return;
+    $('#accountEmail').textContent = `${profileData.user.displayName} (${profileData.user.email})`;
+    const nodes = [makeLangSelect(profileData.user.preferredLanguage)];
+
+    if (profileData.circles?.length > 1) {
+      const switcher = h('select', { id: 'circleSwitch' },
+        ...profileData.circles.map(c => h('option', { value: c.id, selected: c.id === profileData.circle?.id }, `${c.name}${c.isOwner ? ' (owner)' : ''}`)));
+      switcher.addEventListener('change', async () => {
+        await PulseAPI.switchCircle(switcher.value);
+        await refreshRealSession();
+        render();
+      });
+      nodes.push(h('div', { class: 'field' }, h('label', { for: 'circleSwitch' }, 'Active circle'), switcher));
+    }
+
+    if (!profileData.circle) {
+      const nameIn = h('input', { type: 'text', maxlength: '60', placeholder: 'e.g. Jana Family' });
+      const btn = h('button', { type: 'submit', class: 'btn btn--primary' }, 'Create empty circle');
+      const form = h('form', { class: 'invite-box' },
+        h('span', { class: 'micro' }, 'Start your real circle'),
+        h('p', { class: 'field__hint' }, 'Your circle starts completely empty with no demo members.'),
+        nameIn,
+        h('div', { class: 'row row--end' }, btn));
+      form.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (!nameIn.value.trim()) return toast('Enter a circle name');
+        btn.disabled = true;
+        try {
+          await PulseAPI.createCircle(nameIn.value.trim());
+          await refreshRealSession();
+          render();
+          toast('Empty circle created');
+        } catch (err) { toast(err.message || 'Could not create circle.'); }
+        finally { btn.disabled = false; }
+      });
+      nodes.push(form);
+    } else {
+      nodes.push(h('p', { class: 'micro' }, `${profileData.circle.name} · ${profileData.members.length} member${profileData.members.length === 1 ? '' : 's'}`));
+
+      if (profileData.isOwner && profileData.circle.inviteUrl) {
+        const copyBtn = h('button', { type: 'button', class: 'btn' }, 'Copy link');
+        copyBtn.onclick = async () => {
+          try { await navigator.clipboard.writeText(profileData.circle.inviteUrl); toast('Invite link copied'); }
+          catch (_) { toast('Copy the invite link shown above'); }
+        };
+        const rotateBtn = h('button', { type: 'button', class: 'btn' }, 'New link');
+        rotateBtn.onclick = async () => {
+          try {
+            await PulseAPI.rotateInvite();
+            await refreshRealSession();
+            render();
+            toast('Invite link refreshed');
+          } catch (err) { toast(err.message || 'Could not refresh link.'); }
+        };
+        nodes.push(h('div', { class: 'invite-box' },
+          h('span', { class: 'micro' }, 'Invite link'),
+          h('span', { class: 'invite-link' }, profileData.circle.inviteUrl),
+          h('div', { class: 'row' }, copyBtn, rotateBtn)));
+      }
+
+      if (profileData.members.length === 0) {
+        nodes.push(h('p', { class: 'field__hint' }, 'No members yet. Add your first family member below.'));
+      } else {
+        const ul = h('ul', { class: 'member-list' }, ...profileData.members.map(m => {
+          const actions = [];
+          if (profileData.isOwner) {
+            const editBtn = h('button', { type: 'button', class: 'btn' }, 'Edit');
+            editBtn.onclick = () => { editingId = m.id; render(); };
+            const delBtn = h('button', { type: 'button', class: 'btn' }, 'Remove');
+            delBtn.onclick = async () => {
+              try {
+                await PulseAPI.removeMember(m.id);
+                await refreshRealSession();
+                render();
+                toast(`Removed ${m.name}`);
+              } catch (err) { toast(err.message || 'Could not remove member.'); }
+            };
+            actions.push(editBtn, delBtn);
+          }
+          return h('li', { class: 'member-item' },
+            h('div', { class: 'member-item__meta' },
+              h('strong', {}, `${m.name} (${m.tag})`),
+              h('span', {}, `${m.city} · ${m.linked ? 'Account linked' : 'Not linked yet'}`)),
+            h('div', { class: 'row' }, ...actions));
+        }));
+        nodes.push(ul);
+      }
+
+      if (profileData.isOwner) {
+        const target = editingId ? profileData.members.find(m => m.id === editingId) : null;
+        nodes.push(renderMemberForm(target));
+      }
+    }
+
+    body.replaceChildren(...nodes);
+  }
+
+  async function openInvite(code) {
+    try {
+      const info = await PulseAPI.previewInvite(code);
+      const nodes = [h('p', {}, `You were invited to join "${info.circleName}".`)];
+      if (info.alreadyMember) {
+        nodes.push(h('p', { class: 'field__hint' }, 'You are already part of this circle.'));
+      } else {
+        if (info.unlinkedMembers.length > 0) {
+          nodes.push(h('span', { class: 'micro' }, 'Link your Google account to your name'));
+          const ul = h('ul', { class: 'member-list' }, ...info.unlinkedMembers.map(m => {
+            const linkBtn = h('button', { type: 'button', class: 'btn btn--primary' }, 'This is me');
+            linkBtn.onclick = async () => {
+              try {
+                await PulseAPI.joinCircle({ inviteCode: code, memberId: m.id });
+                clearInviteParam();
+                inviteSheet.close();
+                await refreshRealSession();
+                toast(`Linked to ${m.name}`);
+              } catch (err) { toast(err.message || 'Could not link account.'); }
+            };
+            return h('li', { class: 'member-item' },
+              h('div', { class: 'member-item__meta' },
+                h('strong', {}, `${m.name} (${m.tag})`),
+                h('span', {}, m.city)),
+              linkBtn);
+          }));
+          nodes.push(ul);
+        }
+        const nameIn = h('input', { type: 'text', maxlength: '60', placeholder: 'Your name', value: profileData?.user?.displayName || '' });
+        const tagIn = h('input', { type: 'text', maxlength: '40', placeholder: 'Relationship (e.g. Cousin)', value: 'Family' });
+        const cityIn = h('input', { type: 'text', maxlength: '60', placeholder: 'Your city', value: 'Home' });
+        const joinBtn = h('button', { type: 'submit', class: 'btn' }, 'Join as new member');
+        const form = h('form', { class: 'invite-box' },
+          h('span', { class: 'micro' }, 'Or add yourself'),
+          nameIn, tagIn, cityIn,
+          h('div', { class: 'row row--end' }, joinBtn));
+        form.addEventListener('submit', async e => {
+          e.preventDefault();
+          joinBtn.disabled = true;
+          try {
+            await PulseAPI.joinCircle({
+              inviteCode: code,
+              name: nameIn.value.trim(),
+              tag: tagIn.value.trim(),
+              city: cityIn.value.trim(),
+              tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'
+            });
+            clearInviteParam();
+            inviteSheet.close();
+            await refreshRealSession();
+            toast(`Joined ${info.circleName}`);
+          } catch (err) { toast(err.message || 'Could not join circle.'); }
+          finally { joinBtn.disabled = false; }
+        });
+        nodes.push(form);
+      }
+      inviteBody.replaceChildren(...nodes);
+      inviteSheet.showModal();
+    } catch (err) {
+      toast(err.message || 'Invite link is invalid.');
+      clearInviteParam();
+    }
+  }
+
+  function clearInviteParam() {
+    pendingInviteCode = '';
+    const url = new URL(window.location.href);
+    url.searchParams.delete('invite');
+    window.history.replaceState({}, '', url.toString());
+  }
+
+  return {
+    open() { editingId = null; render(); sheet.showModal(); },
+    openInvite
+  };
+})();
+
+async function refreshRealSession() {
+  try {
+    const [me, circleMembers, history, sent, streaks, voices] = await Promise.all([
+      PulseAPI.fetchMe(),
+      PulseAPI.fetchFamilyCircle(),
+      PulseAPI.fetchPulseHistory(),
+      PulseAPI.fetchSentPulses(),
+      PulseAPI.fetchStreaks(),
+      voiceCatalog ? Promise.resolve(voiceCatalog) : PulseAPI.fetchVoices().catch(() => null)
+    ]);
+    appMode = 'real';
+    profileData = me;
+    CONFIG.tts.languageCode = me.user.preferredLanguage || CONFIG.tts.languageCode;
+    members = Array.isArray(circleMembers) ? circleMembers : [];
+    archive = Array.isArray(history) ? history : [];
+    realPulses = Array.isArray(sent) ? sent.filter(p => p.isMine) : [];
+    realStreaks = streaks || { streakWeeks: 0, sentThisSunday: false, completedSundays: [] };
+    if (voices) voiceCatalog = voices;
+    $('#authBtn').textContent = me.circle ? 'Circle' : 'Setup';
+    $('#footerNote').textContent = me.circle
+      ? `${me.circle.name} · Private family circle`
+      : 'Signed in · Create your empty real family circle.';
+    renderAll();
+  } catch (err) {
+    console.warn(err);
+    toast(err.message || 'Could not load your circle.');
+  }
+}
+
+function enterDemoMode() {
+  appMode = 'demo';
+  profileData = null;
+  realPulses = [];
+  realStreaks = null;
+  voiceCatalog = null;
+  translationMap.clear();
+  translatedActive.clear();
+  members = DEMO_MEMBERS;
+  archive = DEMO_ARCHIVE;
+  $('#authBtn').textContent = 'Sign in';
+  $('#footerNote').textContent = 'Demo preview: sample names and messages. Sign in with Google to start your real family circle.';
+  renderAll();
+}
+
+/* ======================================================================
+   [J11] BOOT - wire events, render, then sync auth & circle state
+   ====================================================================== */
+(function boot() {
+  carousel = new Carousel($('#stage'), { onChange: renderPager });
+  renderAll();
+  Player.onChange(syncPlayers);
+
+  /* One delegated handler for every data-action button. */
+  document.addEventListener('click', async e => {
+    const button = e.target.closest('[data-action]');
+    if (e.target.closest('[data-close]')) e.target.closest('dialog').close();
+    if (!button) return;
+    const host = button.closest('.card, .entry');
+    const item = host && [...cardItems, ...archiveItems].find(c => c.id === host.dataset.id);
+
+    switch (button.dataset.action) {
+      case 'account':
+        if (appMode === 'real' && profileData) {
+          CircleUI.open();
+        } else if (window.FamdayAuth) {
+          try {
+            await window.FamdayAuth.signIn();
+            await refreshRealSession();
+            if (pendingInviteCode) await CircleUI.openInvite(pendingInviteCode);
+            else if (!profileData?.circle) CircleUI.open();
+          } catch (err) {
+            toast('Sign-in was cancelled or blocked.');
+          }
+        } else {
+          toast('Sign-in is loading. Please try again.');
+        }
+        break;
+      case 'signout':
+        if (window.FamdayAuth) {
+          await window.FamdayAuth.signOut();
+          $('#circleSheet').close();
+          enterDemoMode();
+          toast('Signed out');
+        }
+        break;
+      case 'compose':
+        Composer.open();
+        break;
+      case 'play':
+        if (!item) return;
+        if (!item.track.audio && !item.track.text) {
+          toast('No voice pulse from this member yet.');
+          return;
+        }
+        Player.toggle(item.track);
+        if (item.isNew) {
+          item.isNew = false;
+          Store.data.heard[item.heardKey || item.id] = new Date().toISOString();
+          Store.save();
+          const status = $('.card__status', host);
+          status.classList.remove('is-new');
+          status.textContent = 'Heard today';
+        }
+        break;
+      case 'reply':
+        if (!item) return;
+        Composer.open(item.callId);
+        break;
+      case 'transcribe': {
+        if (!item || !item.pulseId) return;
+        button.disabled = true;
+        button.textContent = 'Working...';
+        try {
+          const result = await PulseAPI.transcribePulse(item.pulseId);
+          if (!result.transcript) {
+            toast('No clear speech was detected.');
+          } else {
+            await refreshRealSession();
+            toast(result.cached ? 'Transcript loaded' : 'Voice note transcribed');
+          }
+        } catch (err) {
+          toast(err.message || 'Could not transcribe voice note.');
+        } finally {
+          button.disabled = false;
+          if (button.isConnected) button.textContent = 'Transcribe';
+        }
+        break;
+      }
+      case 'translate': {
+        if (!item) return;
+        if (translatedActive.has(item.id)) {
+          translatedActive.delete(item.id);
+          Player.stop();
+          renderAll();
+          break;
+        }
+        const targetLang = currentLanguage();
+        const cacheKey = `${item.pulseId || item.id}|${targetLang}`;
+        if (translationMap.has(cacheKey)) {
+          translatedActive.add(item.id);
+          Player.stop();
+          renderAll();
+          break;
+        }
+        button.disabled = true;
+        button.textContent = '...';
+        try {
+          const result = await PulseAPI.translateText(
+            item.originalText,
+            targetLang,
+            item.sourceLanguage || 'auto'
+          );
+          translationMap.set(cacheKey, {
+            text: result.translated_text,
+            lang: result.target_language_code || targetLang,
+            speaker: result.speaker
+          });
+          translatedActive.add(item.id);
+          Player.stop();
+          renderAll();
+          toast(`Translated to ${langLabel(targetLang)}`);
+        } catch (err) {
+          toast(err.message || 'Could not translate pulse.');
+        } finally {
+          button.disabled = false;
+          if (button.isConnected) button.textContent = translatedActive.has(item.id) ? 'Original' : 'Translate';
+        }
+        break;
+      }
+      case 'call':
+        if (!item) return;
+        CallSheet.open(item.callId);
+        break;
+      case 'delete': {
+        if (!item) return;
+        if (appMode === 'real') {
+          try {
+            await PulseAPI.deletePulse(item.id);
+            Player.stop();
+            await refreshRealSession();
+            toast('Pulse deleted');
+          } catch (err) {
+            toast(err.message || 'Could not delete pulse.');
+          }
+          break;
+        }
+        const at = Store.data.pulses.findIndex(p => p.id === item.id);
+        const [removed] = Store.data.pulses.splice(at, 1);
+        Store.save();
+        Player.stop();
+        renderAll(null);
+        toast('Pulse deleted', 'Undo', () => {
+          Store.data.pulses.splice(at, 0, removed);
+          Store.save();
+          renderAll(removed.id);
+        });
+        break;
+      }
+    }
+  });
+
+  /* Carousel controls */
+  $('#prev').addEventListener('click', () => carousel.move(-1));
+  $('#next').addEventListener('click', () => carousel.move(1));
+  const pager = $('#pager');
+  pager.addEventListener('click', e => {
+    const dots = [...pager.children];
+    if (!dots.length) return;
+    const distance = dot => Math.abs(e.clientX - dot.getBoundingClientRect().left);
+    const nearest = dots.reduce((best, dot) => (distance(dot) < distance(best) ? dot : best), dots[0]);
+    const first = clamp(carousel.index - 4, 0, carousel.count - dots.length);
+    carousel.goTo(first + dots.indexOf(nearest));
+  });
+  pager.addEventListener('keydown', e => {
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+    if (step) { e.preventDefault(); carousel.move(step); }
+  });
+
+  /* Active nav item follows the scroll; the edition pill leaves with the hero. */
+  const sections = ['family', 'sunday', 'archive'].map(id => document.getElementById(id));
+  let scrollQueued = false;
+  function onScroll() {
+    scrollQueued = false;
+    const line = window.innerHeight * .45;
+    let current = sections.filter(s => s.getBoundingClientRect().top <= line).pop() || sections[0];
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) current = sections[2];
+    document.querySelectorAll('.nav a, .tabbar a').forEach(a =>
+      a.setAttribute('aria-current', String(a.hash === `#${current.id}`)));
+    $('#edition').classList.toggle('is-hidden', current !== sections[0]);
+  }
+  window.addEventListener('scroll', () => {
+    if (!scrollQueued) { scrollQueued = true; requestAnimationFrame(onScroll); }
+  }, { passive: true });
+  onScroll();
+
+  /* Keep local times current. */
+  setInterval(() => document.querySelectorAll('[data-tz]').forEach(fillPlaceLine), 30000);
+
+  /* Boot Firebase Auth state check (waits briefly for module script). */
+  const initAuth = async () => {
+    if (!window.FamdayAuth) return;
+    const user = await window.FamdayAuth.ready();
+    if (user) {
+      await refreshRealSession();
+      if (pendingInviteCode) await CircleUI.openInvite(pendingInviteCode);
+    } else if (pendingInviteCode) {
+      toast('Sign in with Google to accept your family invite.');
+    }
+  };
+  if (window.FamdayAuth) initAuth();
+  else window.addEventListener('load', initAuth, { once: true });
+})();
+</script>
+</body>
+</html>
