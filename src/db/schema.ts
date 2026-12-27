@@ -120,3 +120,14 @@ export const sarvamUsage = pgTable(
   },
   (table) => [primaryKey({ columns: [table.usageDate, table.endpointType] })],
 );
+
+export const sarvamUserUsage = pgTable(
+  'sarvam_user_usage',
+  {
+    usageDate: text('usage_date').notNull(),
+    userUid: text('user_uid').notNull(),
+    endpointType: text('endpoint_type').notNull(),
+    callCount: integer('call_count').notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.usageDate, table.userUid, table.endpointType] })],
+);

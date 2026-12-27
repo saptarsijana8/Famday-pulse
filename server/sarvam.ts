@@ -2,7 +2,15 @@ import crypto from 'node:crypto';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { Response } from 'express';
 import { db } from '../src/db/index.ts';
-import { sarvamUsage, translationCache, ttsCache } from '../src/db/schema.ts';
+import {
+  circles,
+  members,
+  sarvamUsage,
+  sarvamUserUsage,
+  translationCache,
+  ttsCache,
+  users,
+} from '../src/db/schema.ts';
 import type { AuthRequest } from '../src/middleware/auth.ts';
 
 const SARVAM_TTS_URL = 'https://api.sarvam.ai/text-to-speech';
@@ -96,10 +104,89 @@ function utcDateKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function parseCsvEnv(name: string, lowercase = false): Set<string> {
+  const raw = process.env[name]?.trim() || '';
+  if (!raw) return new Set();
+  const items = raw
+    .split(',')
+    .map((s) => (lowercase ? s.trim().toLowerCase() : s.trim()))
+    .filter(Boolean);
+  return new Set(items);
+}
+
 export function getDailyLimit(): number {
   const parsed = Number(process.env['SARVAM_DAILY_LIMIT']);
   if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
   return 200;
+}
+
+export function getUserDailyLimit(): number {
+  const parsed = Number(process.env['SARVAM_USER_DAILY_LIMIT']);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  return 20;
+}
+
+/**
+ * Fail-closed allowlist check for all Sarvam routes.
+ * Grants access only if the verified caller email is in SARVAM_ALLOWED_EMAILS
+ * OR the caller owns / is a linked member of a circle in SARVAM_ALLOWED_CIRCLE_IDS.
+ */
+export async function isUserAllowedForSarvam(req: AuthRequest): Promise<boolean> {
+  if (!req.user?.uid) return false;
+
+  const allowedEmails = parseCsvEnv('SARVAM_ALLOWED_EMAILS', true);
+  const allowedCircleIds = parseCsvEnv('SARVAM_ALLOWED_CIRCLE_IDS', false);
+
+  if (allowedEmails.size === 0 && allowedCircleIds.size === 0) {
+    return false;
+  }
+
+  const email = (req.user.email || '').trim().toLowerCase();
+  if (allowedEmails.size > 0 && req.user.email_verified === true && email && allowedEmails.has(email)) {
+    return true;
+  }
+
+  if (allowedCircleIds.size > 0) {
+    try {
+      const [me] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.uid, req.user.uid))
+        .limit(1);
+      if (!me) return false;
+
+      const circleIdList = [...allowedCircleIds];
+      const [owned] = await db
+        .select({ id: circles.id })
+        .from(circles)
+        .where(and(eq(circles.ownerUserId, me.id), inArray(circles.id, circleIdList)))
+        .limit(1);
+      if (owned) return true;
+
+      const [membership] = await db
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.userId, me.id), inArray(members.circleId, circleIdList)))
+        .limit(1);
+      if (membership) return true;
+    } catch (error) {
+      console.error('[sarvam-access] circle allowlist check failed:', error);
+      return false;
+    }
+  }
+
+  return false;
+}
+
+export async function requireSarvamAccess(req: AuthRequest, res: Response): Promise<boolean> {
+  const allowed = await isUserAllowedForSarvam(req);
+  if (!allowed) {
+    res.status(403).json({
+      error: 'Voice and translation features are enabled only for approved accounts or circles.',
+    });
+    return false;
+  }
+  return true;
 }
 
 export function checkRateLimit(req: AuthRequest, res: Response): boolean {
@@ -147,7 +234,6 @@ function extractValidSpeakersFromError(errorBody: string): string[] {
   const unique = new Set<string>();
   for (const token of matches) {
     const lower = token.toLowerCase();
-    // Skip common field/model names that accidentally contain underscores.
     if (
       lower.startsWith('language_') ||
       lower.startsWith('target_') ||
@@ -258,7 +344,10 @@ export async function resolveSpeakerForLanguage(languageCode: string): Promise<s
   return map[languageCode] || BASE_SPEAKER_BY_LANG[languageCode] || FALLBACK_V4_SPEAKER;
 }
 
-export async function handleVoicesRequest(_req: AuthRequest, res: Response): Promise<void> {
+export async function handleVoicesRequest(req: AuthRequest, res: Response): Promise<void> {
+  if (!checkRateLimit(req, res)) return;
+  if (!(await requireSarvamAccess(req, res))) return;
+
   const speakersByLanguage = await discoverV4Speakers();
   res.json({
     model: DEFAULT_MODEL,
@@ -377,33 +466,67 @@ async function saveCachedTranslation(cacheKey: string, translatedText: string): 
 }
 
 /**
- * Atomic persistent daily Sarvam call quota check across all endpoints.
- * Counts total outbound calls per UTC day in PostgreSQL sarvam_usage.
+ * Atomic persistent daily Sarvam quota check enforcing both:
+ * 1. Global app limit (SARVAM_DAILY_LIMIT) in sarvam_usage
+ * 2. Per-user daily limit (SARVAM_USER_DAILY_LIMIT) in sarvam_user_usage
  */
 export async function reserveSarvamDailyQuota(
   endpointType: 'tts' | 'stt' | 'translate',
-): Promise<{ allowed: boolean; used: number; limit: number }> {
+  userUid: string,
+): Promise<{
+  allowed: boolean;
+  scope?: 'global' | 'user';
+  used: number;
+  limit: number;
+}> {
   const today = utcDateKey();
-  const limit = getDailyLimit();
+  const globalLimit = getDailyLimit();
+  const userLimit = getUserDailyLimit();
+
   try {
-    const existingRows = await db
-      .select({ callCount: sarvamUsage.callCount })
-      .from(sarvamUsage)
-      .where(eq(sarvamUsage.usageDate, today));
-    const currentTotal = existingRows.reduce((sum, r) => sum + r.callCount, 0);
-    if (currentTotal >= limit) {
-      return { allowed: false, used: currentTotal, limit };
+    const [globalRows, userRows] = await Promise.all([
+      db
+        .select({ callCount: sarvamUsage.callCount })
+        .from(sarvamUsage)
+        .where(eq(sarvamUsage.usageDate, today)),
+      db
+        .select({ callCount: sarvamUserUsage.callCount })
+        .from(sarvamUserUsage)
+        .where(and(eq(sarvamUserUsage.usageDate, today), eq(sarvamUserUsage.userUid, userUid))),
+    ]);
+
+    const globalTotal = globalRows.reduce((sum, r) => sum + r.callCount, 0);
+    if (globalTotal >= globalLimit) {
+      return { allowed: false, scope: 'global', used: globalTotal, limit: globalLimit };
     }
 
-    await db
-      .insert(sarvamUsage)
-      .values({ usageDate: today, endpointType, callCount: 1 })
-      .onConflictDoUpdate({
-        target: [sarvamUsage.usageDate, sarvamUsage.endpointType],
-        set: { callCount: sql`${sarvamUsage.callCount} + 1` },
-      });
+    const userTotal = userRows.reduce((sum, r) => sum + r.callCount, 0);
+    if (userTotal >= userLimit) {
+      return { allowed: false, scope: 'user', used: userTotal, limit: userLimit };
+    }
 
-    return { allowed: true, used: currentTotal + 1, limit };
+    await Promise.all([
+      db
+        .insert(sarvamUsage)
+        .values({ usageDate: today, endpointType, callCount: 1 })
+        .onConflictDoUpdate({
+          target: [sarvamUsage.usageDate, sarvamUsage.endpointType],
+          set: { callCount: sql`${sarvamUsage.callCount} + 1` },
+        }),
+      db
+        .insert(sarvamUserUsage)
+        .values({ usageDate: today, userUid, endpointType, callCount: 1 })
+        .onConflictDoUpdate({
+          target: [
+            sarvamUserUsage.usageDate,
+            sarvamUserUsage.userUid,
+            sarvamUserUsage.endpointType,
+          ],
+          set: { callCount: sql`${sarvamUserUsage.callCount} + 1` },
+        }),
+    ]);
+
+    return { allowed: true, used: globalTotal + 1, limit: globalLimit };
   } catch (error) {
     console.error('[sarvam-usage] quota check failed:', error);
     throw new Error('Could not verify daily voice quota.', { cause: error });
@@ -412,13 +535,26 @@ export async function reserveSarvamDailyQuota(
 
 export async function refundSarvamDailyQuota(
   endpointType: 'tts' | 'stt' | 'translate',
+  userUid: string,
 ): Promise<void> {
   const today = utcDateKey();
   try {
-    await db
-      .update(sarvamUsage)
-      .set({ callCount: sql`GREATEST(0, ${sarvamUsage.callCount} - 1)` })
-      .where(and(eq(sarvamUsage.usageDate, today), eq(sarvamUsage.endpointType, endpointType)));
+    await Promise.all([
+      db
+        .update(sarvamUsage)
+        .set({ callCount: sql`GREATEST(0, ${sarvamUsage.callCount} - 1)` })
+        .where(and(eq(sarvamUsage.usageDate, today), eq(sarvamUsage.endpointType, endpointType))),
+      db
+        .update(sarvamUserUsage)
+        .set({ callCount: sql`GREATEST(0, ${sarvamUserUsage.callCount} - 1)` })
+        .where(
+          and(
+            eq(sarvamUserUsage.usageDate, today),
+            eq(sarvamUserUsage.userUid, userUid),
+            eq(sarvamUserUsage.endpointType, endpointType),
+          ),
+        ),
+    ]);
   } catch (error) {
     console.warn('[sarvam-usage] quota refund failed:', error);
   }
@@ -428,9 +564,15 @@ export async function getSarvamDailyStatus(): Promise<{
   configured: boolean;
   dailyLimit: number;
   dailyUsed: number;
+  userDailyLimit: number;
+  allowlistConfigured: boolean;
 }> {
   const configured = Boolean(process.env['SARVAM_API_KEY']?.trim());
   const dailyLimit = getDailyLimit();
+  const userDailyLimit = getUserDailyLimit();
+  const allowlistConfigured =
+    parseCsvEnv('SARVAM_ALLOWED_EMAILS', true).size > 0 ||
+    parseCsvEnv('SARVAM_ALLOWED_CIRCLE_IDS', false).size > 0;
   try {
     const rows = await db
       .select({ callCount: sarvamUsage.callCount })
@@ -440,9 +582,11 @@ export async function getSarvamDailyStatus(): Promise<{
       configured,
       dailyLimit,
       dailyUsed: rows.reduce((sum, r) => sum + r.callCount, 0),
+      userDailyLimit,
+      allowlistConfigured,
     };
   } catch {
-    return { configured, dailyLimit, dailyUsed: 0 };
+    return { configured, dailyLimit, dailyUsed: 0, userDailyLimit, allowlistConfigured };
   }
 }
 
@@ -513,6 +657,7 @@ async function callUpstreamTts(
 
 export async function handleTtsRequest(req: AuthRequest, res: Response): Promise<void> {
   if (!checkRateLimit(req, res)) return;
+  if (!(await requireSarvamAccess(req, res))) return;
 
   const parsed = validateTtsPayload(req.body);
   if (!parsed.ok) {
@@ -523,7 +668,6 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
   const { text, model, language_code } = parsed.value;
   let speaker = parsed.value.speaker || (await resolveSpeakerForLanguage(language_code));
 
-  // If we already know the live valid catalog for v4-flash and the speaker isn't in it, swap cleanly.
   if (
     model === DEFAULT_MODEL &&
     cachedValidSpeakers &&
@@ -549,9 +693,10 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
     return;
   }
 
-  let quota: { allowed: boolean; used: number; limit: number };
+  const userUid = req.user!.uid;
+  let quota: { allowed: boolean; scope?: 'global' | 'user'; used: number; limit: number };
   try {
-    quota = await reserveSarvamDailyQuota('tts');
+    quota = await reserveSarvamDailyQuota('tts', userUid);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Quota check failed.';
     res.status(503).json({ error: message });
@@ -559,14 +704,18 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
   }
 
   if (!quota.allowed) {
-    res.status(429).json({ error: 'Daily Sarvam voice limit reached. Try again tomorrow.' });
+    res.status(429).json({
+      error:
+        quota.scope === 'user'
+          ? 'Your daily Sarvam voice limit has been reached. Try again tomorrow.'
+          : 'Daily Sarvam voice limit reached. Try again tomorrow.',
+    });
     return;
   }
 
   try {
     let upstream = await callUpstreamTts(apiKey, { text, speaker, model, language_code });
 
-    // If Sarvam rejects the speaker ID on v4-flash and lists valid speakers, cache & retry once.
     if (upstream.status === 400 && model === DEFAULT_MODEL) {
       const errText = await upstream.text();
       const catalog = extractValidSpeakersFromError(errText);
@@ -577,13 +726,13 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
           speaker = retrySpeaker;
           upstream = await callUpstreamTts(apiKey, { text, speaker, model, language_code });
         } else {
-          await refundSarvamDailyQuota('tts');
+          await refundSarvamDailyQuota('tts', userUid);
           console.warn(`[tts] upstream status=400 model=${model} lang=${language_code}`);
           res.status(400).json({ error: 'Voice synthesis failed (HTTP 400).' });
           return;
         }
       } else {
-        await refundSarvamDailyQuota('tts');
+        await refundSarvamDailyQuota('tts', userUid);
         console.warn(`[tts] upstream status=400 model=${model} lang=${language_code}`);
         res.status(400).json({ error: 'Voice synthesis failed (HTTP 400).' });
         return;
@@ -591,7 +740,7 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
     }
 
     if (!upstream.ok) {
-      await refundSarvamDailyQuota('tts');
+      await refundSarvamDailyQuota('tts', userUid);
       console.warn(`[tts] upstream status=${upstream.status} model=${model} lang=${language_code}`);
       const status = upstream.status === 400 ? 400 : upstream.status === 429 ? 429 : 502;
       res.status(status).json({ error: `Voice synthesis failed (HTTP ${upstream.status}).` });
@@ -600,7 +749,7 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
 
     const data = (await upstream.json()) as { audios?: unknown };
     if (!Array.isArray(data.audios) || typeof data.audios[0] !== 'string' || !data.audios[0]) {
-      await refundSarvamDailyQuota('tts');
+      await refundSarvamDailyQuota('tts', userUid);
       console.warn('[tts] upstream returned no audio array');
       res.status(502).json({ error: 'Voice service returned no audio.' });
       return;
@@ -620,7 +769,7 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
     res.setHeader('X-TTS-Speaker', speaker);
     res.json({ audios: data.audios.filter((item): item is string => typeof item === 'string') });
   } catch (err) {
-    await refundSarvamDailyQuota('tts');
+    await refundSarvamDailyQuota('tts', userUid);
     const isAbort = err instanceof Error && err.name === 'AbortError';
     console.warn(`[tts] request error=${isAbort ? 'timeout' : 'network'}`);
     res.status(isAbort ? 504 : 502).json({
@@ -632,6 +781,7 @@ export async function handleTtsRequest(req: AuthRequest, res: Response): Promise
 export async function transcribeAudioBuffer(
   buffer: Buffer,
   rawMimeType: string,
+  userUid: string,
 ): Promise<{ transcript: string; languageCode: string }> {
   const mimeType = normalizeMimeType(rawMimeType);
   const ext = AUDIO_EXT_BY_MIME[mimeType];
@@ -649,9 +799,13 @@ export async function transcribeAudioBuffer(
     throw err;
   }
 
-  const quota = await reserveSarvamDailyQuota('stt');
+  const quota = await reserveSarvamDailyQuota('stt', userUid);
   if (!quota.allowed) {
-    const err = new Error('Daily Sarvam voice limit reached. Try again tomorrow.');
+    const err = new Error(
+      quota.scope === 'user'
+        ? 'Your daily Sarvam voice limit has been reached. Try again tomorrow.'
+        : 'Daily Sarvam voice limit reached. Try again tomorrow.',
+    );
     (err as Error & { status?: number }).status = 429;
     throw err;
   }
@@ -677,7 +831,7 @@ export async function transcribeAudioBuffer(
     });
 
     if (!upstream.ok) {
-      await refundSarvamDailyQuota('stt');
+      await refundSarvamDailyQuota('stt', userUid);
       console.warn(`[stt] upstream status=${upstream.status}`);
       const err = new Error(`Transcription failed (HTTP ${upstream.status}).`);
       (err as Error & { status?: number }).status =
@@ -696,7 +850,7 @@ export async function transcribeAudioBuffer(
     return { transcript, languageCode };
   } catch (err) {
     if (err instanceof Error && 'status' in err) throw err;
-    await refundSarvamDailyQuota('stt');
+    await refundSarvamDailyQuota('stt', userUid);
     const isAbort = err instanceof Error && err.name === 'AbortError';
     console.warn(`[stt] request error=${isAbort ? 'timeout' : 'network'}`);
     const wrapped = new Error(
@@ -711,6 +865,7 @@ export async function transcribeAudioBuffer(
 
 export async function handleTranslateRequest(req: AuthRequest, res: Response): Promise<void> {
   if (!checkRateLimit(req, res)) return;
+  if (!(await requireSarvamAccess(req, res))) return;
 
   const body = (req.body ?? {}) as Record<string, unknown>;
   const text = typeof body['text'] === 'string' ? body['text'].trim() : '';
@@ -740,7 +895,6 @@ export async function handleTranslateRequest(req: AuthRequest, res: Response): P
 
   const speaker = await resolveSpeakerForLanguage(targetLang);
 
-  // Skip Sarvam completely when source and target language already match.
   if (rawSource === targetLang) {
     res.setHeader('X-Translate-Cache', 'SAME');
     res.json({
@@ -775,9 +929,10 @@ export async function handleTranslateRequest(req: AuthRequest, res: Response): P
     return;
   }
 
-  let quota: { allowed: boolean; used: number; limit: number };
+  const userUid = req.user!.uid;
+  let quota: { allowed: boolean; scope?: 'global' | 'user'; used: number; limit: number };
   try {
-    quota = await reserveSarvamDailyQuota('translate');
+    quota = await reserveSarvamDailyQuota('translate', userUid);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Quota check failed.';
     res.status(503).json({ error: message });
@@ -785,7 +940,12 @@ export async function handleTranslateRequest(req: AuthRequest, res: Response): P
   }
 
   if (!quota.allowed) {
-    res.status(429).json({ error: 'Daily Sarvam voice limit reached. Try again tomorrow.' });
+    res.status(429).json({
+      error:
+        quota.scope === 'user'
+          ? 'Your daily Sarvam voice limit has been reached. Try again tomorrow.'
+          : 'Daily Sarvam voice limit reached. Try again tomorrow.',
+    });
     return;
   }
 
@@ -809,7 +969,7 @@ export async function handleTranslateRequest(req: AuthRequest, res: Response): P
     });
 
     if (!upstream.ok) {
-      await refundSarvamDailyQuota('translate');
+      await refundSarvamDailyQuota('translate', userUid);
       console.warn(`[translate] upstream status=${upstream.status} target=${targetLang}`);
       const status = upstream.status === 400 ? 400 : upstream.status === 429 ? 429 : 502;
       res.status(status).json({ error: `Translation failed (HTTP ${upstream.status}).` });
@@ -823,7 +983,7 @@ export async function handleTranslateRequest(req: AuthRequest, res: Response): P
     const translatedText =
       typeof data.translated_text === 'string' ? data.translated_text.trim() : '';
     if (!translatedText) {
-      await refundSarvamDailyQuota('translate');
+      await refundSarvamDailyQuota('translate', userUid);
       res.status(502).json({ error: 'Translation service returned empty text.' });
       return;
     }
@@ -846,7 +1006,7 @@ export async function handleTranslateRequest(req: AuthRequest, res: Response): P
       cached: false,
     });
   } catch (err) {
-    await refundSarvamDailyQuota('translate');
+    await refundSarvamDailyQuota('translate', userUid);
     const isAbort = err instanceof Error && err.name === 'AbortError';
     console.warn(`[translate] request error=${isAbort ? 'timeout' : 'network'}`);
     res.status(isAbort ? 504 : 502).json({

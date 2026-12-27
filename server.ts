@@ -37,6 +37,8 @@ app.get('/api/health', async (_req, res) => {
     ttsConfigured: tts.configured,
     dailyLimit: tts.dailyLimit,
     dailyUsed: tts.dailyUsed,
+    userDailyLimit: tts.userDailyLimit,
+    allowlistConfigured: tts.allowlistConfigured,
   });
 });
 

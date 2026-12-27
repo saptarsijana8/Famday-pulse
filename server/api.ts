@@ -9,7 +9,9 @@ import { mediaStorage } from './media-storage.ts';
 import {
   ALLOWED_LANGUAGE_CODES,
   checkRateLimit,
+  isUserAllowedForSarvam,
   MAX_STT_AUDIO_BYTES,
+  requireSarvamAccess,
   transcribeAudioBuffer,
 } from './sarvam.ts';
 
@@ -907,12 +909,12 @@ apiRouter.post('/pulses', async (req: AuthRequest, res) => {
         });
         mediaId = stored.id;
 
-        // Best-effort automatic transcription for recorded voice notes (never blocks saving).
-        if (process.env['SARVAM_API_KEY']?.trim()) {
+        // Best-effort automatic transcription for approved users/circles only (never blocks saving).
+        if (process.env['SARVAM_API_KEY']?.trim() && (await isUserAllowedForSarvam(req))) {
           try {
             const loaded = await mediaStorage.getById(stored.id, ctx.circle.id);
             if (loaded) {
-              const stt = await transcribeAudioBuffer(loaded.buffer, loaded.mimeType);
+              const stt = await transcribeAudioBuffer(loaded.buffer, loaded.mimeType, req.user!.uid);
               if (stt.transcript) transcript = stt.transcript;
               if (stt.languageCode && stt.languageCode !== 'unknown') {
                 sourceLanguage = stt.languageCode;
@@ -1118,6 +1120,7 @@ apiRouter.post(
   },
   async (req: AuthRequest, res) => {
     if (!checkRateLimit(req, res)) return;
+    if (!(await requireSarvamAccess(req, res))) return;
 
     try {
       const me = await getOrCreateUser(req);
@@ -1125,7 +1128,7 @@ apiRouter.post(
 
       // Case 1: Multipart uploaded file (matches Sarvam REST multipart flow).
       if (req.file) {
-        const result = await transcribeAudioBuffer(req.file.buffer, req.file.mimetype);
+        const result = await transcribeAudioBuffer(req.file.buffer, req.file.mimetype, req.user!.uid);
         res.setHeader('X-STT-Cache', 'MISS');
         res.json({
           transcript: result.transcript,
@@ -1172,7 +1175,7 @@ apiRouter.post(
           return;
         }
 
-        const result = await transcribeAudioBuffer(stored.buffer, stored.mimeType);
+        const result = await transcribeAudioBuffer(stored.buffer, stored.mimeType, req.user!.uid);
         const savedLang = result.languageCode !== 'unknown' ? result.languageCode : null;
         await db
           .update(pulses)
@@ -1200,7 +1203,7 @@ apiRouter.post(
       }
       const mimeType = match[1].trim().toLowerCase();
       const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-      const result = await transcribeAudioBuffer(buffer, mimeType);
+      const result = await transcribeAudioBuffer(buffer, mimeType, req.user!.uid);
       res.setHeader('X-STT-Cache', 'MISS');
       res.json({
         transcript: result.transcript,
