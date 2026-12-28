@@ -39,6 +39,7 @@ export const members = pgTable('members', {
   city: text('city').notNull(),
   tz: text('tz').notNull(),
   phone: text('phone'),
+  birthday: text('birthday'),
   speaker: text('speaker').notNull().default('shubh_enhi_companion'),
   role: text('role').notNull().default('member'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -78,6 +79,8 @@ export const pulses = pgTable('pulses', {
   durationS: integer('duration_s').notNull().default(4),
   peaks: text('peaks'),
   speaker: text('speaker').notNull().default('shubh_enhi_companion'),
+  hiddenFromMemberIds: text('hidden_from_member_ids'),
+  revealAt: timestamp('reveal_at', { withTimezone: true }),
   isHighlight: boolean('is_highlight').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });

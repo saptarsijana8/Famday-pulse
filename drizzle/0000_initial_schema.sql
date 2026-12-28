@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS "members" (
 	"city" text NOT NULL,
 	"tz" text NOT NULL,
 	"phone" text,
+	"birthday" text,
 	"speaker" text DEFAULT 'shubh_enhi_companion' NOT NULL,
 	"role" text DEFAULT 'member' NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -54,6 +55,8 @@ CREATE TABLE IF NOT EXISTS "pulses" (
 	"duration_s" integer DEFAULT 4 NOT NULL,
 	"peaks" text,
 	"speaker" text DEFAULT 'shubh_enhi_companion' NOT NULL,
+	"hidden_from_member_ids" text,
+	"reveal_at" timestamp with time zone,
 	"is_highlight" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );

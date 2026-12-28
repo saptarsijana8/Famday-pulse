@@ -52,6 +52,35 @@ function cleanText(value: unknown, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }
 
+const BIRTHDAY_PATTERN = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const MAX_DAYS_PER_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function parseBirthday(value: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === null || value === undefined || value === '') return { ok: true, value: null };
+  if (typeof value !== 'string') return { ok: false, error: 'Birthday must be in MM-DD format.' };
+  const trimmed = value.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (!BIRTHDAY_PATTERN.test(trimmed)) {
+    return { ok: false, error: 'Birthday must be in MM-DD format (e.g. 04-19).' };
+  }
+  const month = Number(trimmed.slice(0, 2));
+  const day = Number(trimmed.slice(3, 5));
+  if (day > MAX_DAYS_PER_MONTH[month - 1]) {
+    return { ok: false, error: 'That birthday date does not exist.' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function parseHiddenFrom(rawJson: string | null | undefined): string[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 function isUniqueViolation(err: unknown): boolean {
   const cause =
     err && typeof err === 'object' && 'cause' in err ? (err as { cause?: unknown }).cause : null;
@@ -161,8 +190,11 @@ function canViewPulse(
   me: UserRow,
   myMember: MemberRow | null,
 ): boolean {
+  if (p.authorUserId === me.id) return true; // Author always sees their own pulse
+  if (p.revealAt && new Date(p.revealAt).getTime() > Date.now()) return false; // Time-locked surprise
+  const hidden = parseHiddenFrom(p.hiddenFromMemberIds);
+  if (myMember && hidden.includes(myMember.id)) return false; // Excluded from seeing this pulse
   if (p.toMemberId === null) return true; // Whole Family
-  if (p.authorUserId === me.id) return true; // Sent by me
   if (myMember && p.toMemberId === myMember.id) return true; // Sent directly to me
   return false;
 }
@@ -206,6 +238,7 @@ apiRouter.get('/me', async (req: AuthRequest, res) => {
             city: members.city,
             tz: members.tz,
             phone: members.phone,
+            birthday: members.birthday,
             speaker: members.speaker,
             role: members.role,
             linked: members.userId,
@@ -249,6 +282,7 @@ apiRouter.get('/me', async (req: AuthRequest, res) => {
         city: m.city,
         tz: m.tz,
         phone: m.phone || '',
+        birthday: m.birthday || '',
         speaker: m.speaker,
         role: m.role,
         linked: m.linked !== null,
@@ -387,6 +421,7 @@ apiRouter.get('/circle/members', async (req: AuthRequest, res) => {
         sourceLanguage: latestPulse?.sourceLanguage || null,
         audio: latestPulse?.mediaId ? `/api/media/${encodeURIComponent(latestPulse.mediaId)}` : null,
         phone: m.phone || '',
+        birthday: m.birthday || '',
         linked: m.userId !== null,
         latestPulseId: latestPulse?.id || null,
         latestPulseAt: latestPulse?.createdAt || null,
@@ -422,6 +457,11 @@ apiRouter.post('/circle/members', async (req: AuthRequest, res) => {
     const city = cleanText(body['city'], MAX_CITY_LENGTH);
     const tz = cleanText(body['tz'], 64) || 'Asia/Kolkata';
     const phone = cleanText(body['phone'], MAX_PHONE_LENGTH) || null;
+    const birthdayParsed = parseBirthday(body['birthday']);
+    if (!birthdayParsed.ok) {
+      sendError(res, 400, birthdayParsed.error);
+      return;
+    }
     const rawSpeaker = cleanText(body['speaker'], 64) || DEFAULT_SPEAKER;
 
     if (!name || !city) {
@@ -449,6 +489,7 @@ apiRouter.post('/circle/members', async (req: AuthRequest, res) => {
         city,
         tz,
         phone,
+        birthday: birthdayParsed.value,
         speaker: rawSpeaker,
         role: 'member',
       })
@@ -461,6 +502,7 @@ apiRouter.post('/circle/members', async (req: AuthRequest, res) => {
       city: created.city,
       tz: created.tz,
       phone: created.phone || '',
+      birthday: created.birthday || '',
       speaker: created.speaker,
       role: created.role,
       linked: false,
@@ -518,6 +560,11 @@ apiRouter.patch('/circle/members/:id', async (req: AuthRequest, res) => {
     if ('phone' in body) {
       updates.phone = cleanText(body['phone'], MAX_PHONE_LENGTH) || null;
     }
+    if ('birthday' in body) {
+      const birthdayParsed = parseBirthday(body['birthday']);
+      if (!birthdayParsed.ok) return sendError(res, 400, birthdayParsed.error);
+      updates.birthday = birthdayParsed.value;
+    }
     if ('speaker' in body) {
       const speaker = cleanText(body['speaker'], 64);
       if (!SPEAKER_PATTERN.test(speaker)) return sendError(res, 400, 'Invalid speaker identifier.');
@@ -542,6 +589,7 @@ apiRouter.patch('/circle/members/:id', async (req: AuthRequest, res) => {
       city: updated.city,
       tz: updated.tz,
       phone: updated.phone || '',
+      birthday: updated.birthday || '',
       speaker: updated.speaker,
       role: updated.role,
       linked: updated.userId !== null,
@@ -810,6 +858,8 @@ apiRouter.get('/pulses', async (req: AuthRequest, res) => {
           transcript: p.transcript || null,
           sourceLanguage: p.sourceLanguage || null,
           spokenText: p.spokenText || p.body,
+          hiddenFrom: parseHiddenFrom(p.hiddenFromMemberIds),
+          revealAt: p.revealAt ? new Date(p.revealAt).toISOString() : null,
           audio: p.mediaId ? `/api/media/${encodeURIComponent(p.mediaId)}` : undefined,
         };
       });
@@ -827,6 +877,8 @@ apiRouter.get('/pulses', async (req: AuthRequest, res) => {
         spokenText: p.spokenText,
         transcript: p.transcript,
         sourceLanguage: p.sourceLanguage || null,
+        hiddenFrom: parseHiddenFrom(p.hiddenFromMemberIds),
+        revealAt: p.revealAt ? new Date(p.revealAt).toISOString() : null,
         createdAt: p.createdAt,
         duration: p.durationS,
         audio: p.mediaId ? `/api/media/${encodeURIComponent(p.mediaId)}` : null,
@@ -893,6 +945,47 @@ apiRouter.post('/pulses', async (req: AuthRequest, res) => {
       peaksJson = JSON.stringify(safePeaks);
     }
 
+    let hiddenFromIds: string[] = [];
+    if (Array.isArray(body['hiddenFrom']) && body['hiddenFrom'].length > 0) {
+      const requested = [...new Set(
+        body['hiddenFrom']
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map((x) => x.trim().slice(0, 80)),
+      )];
+      if (requested.length > 0) {
+        const circleMemberRows = await db
+          .select({ id: members.id })
+          .from(members)
+          .where(eq(members.circleId, ctx.circle.id));
+        const validMemberIds = new Set(circleMemberRows.map((m) => m.id));
+        const invalid = requested.find((mid) => !validMemberIds.has(mid));
+        if (invalid) {
+          sendError(res, 400, 'Hidden-from member is not in your circle.');
+          return;
+        }
+        // Never hide a pulse from its own author.
+        hiddenFromIds = requested.filter((mid) => mid !== ctx.myMember?.id);
+      }
+    }
+    const hiddenFromJson = hiddenFromIds.length > 0 ? JSON.stringify(hiddenFromIds) : null;
+
+    let revealAt: Date | null = null;
+    if (typeof body['revealAt'] === 'string' && body['revealAt'].trim()) {
+      const parsedReveal = new Date(body['revealAt'].trim());
+      if (Number.isNaN(parsedReveal.getTime())) {
+        sendError(res, 400, 'Invalid surprise reveal date.');
+        return;
+      }
+      const nowMs = Date.now();
+      if (parsedReveal.getTime() > nowMs + 366 * DAY_MS) {
+        sendError(res, 400, 'Surprise reveal date must be within one year.');
+        return;
+      }
+      if (parsedReveal.getTime() > nowMs) {
+        revealAt = parsedReveal;
+      }
+    }
+
     const audioInput = typeof body['audio'] === 'string' ? body['audio'] : null;
     if (!text && !audioInput) {
       sendError(res, 400, 'Write a message or record a voice note.');
@@ -949,6 +1042,8 @@ apiRouter.post('/pulses', async (req: AuthRequest, res) => {
         durationS,
         peaks: peaksJson,
         speaker: rawSpeaker,
+        hiddenFromMemberIds: hiddenFromJson,
+        revealAt,
         isHighlight: true,
       })
       .returning();
@@ -960,6 +1055,8 @@ apiRouter.post('/pulses', async (req: AuthRequest, res) => {
       spokenText: created.spokenText,
       transcript: created.transcript,
       sourceLanguage: created.sourceLanguage,
+      hiddenFrom: parseHiddenFrom(created.hiddenFromMemberIds),
+      revealAt: created.revealAt ? new Date(created.revealAt).toISOString() : null,
       createdAt: created.createdAt,
       duration: created.durationS,
       audio: created.mediaId ? `/api/media/${encodeURIComponent(created.mediaId)}` : null,

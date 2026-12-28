@@ -279,6 +279,24 @@ section { scroll-margin-top: var(--header-h); }
 .recap-player .player { margin: 0; }
 .recap-script summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--muted); min-height: 28px; display: inline-flex; align-items: center; }
 .recap-script .script { margin-top: 8px; }
+.bday-strip {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 16px; margin-bottom: 16px;
+  border: 1px solid rgba(255, 90, 78, .4); border-radius: 16px;
+  background: rgba(58, 14, 27, .35);
+}
+.bday-list { display: flex; flex-wrap: wrap; gap: 10px; }
+.bday-card {
+  flex: 1 1 250px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: rgba(21, 18, 19, .72);
+}
+.bday-card__info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bday-card__info strong { font-size: 14px; color: var(--cream); }
+.bday-card__actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.bday-card__actions .btn { min-height: 36px; padding: 0 12px; font-size: 13px; }
 
 /* ---------- [C8] Archive grid ---------- */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 14px; }
@@ -330,6 +348,27 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
 .mood-chip[aria-checked="true"] { background: var(--cream); border-color: var(--cream); color: var(--bg); font-weight: 600; }
 .meter { display: flex; align-items: center; gap: 2px; height: 34px; }
 .meter span { flex: 1; height: 100%; border-radius: 2px; background: var(--coral); transform: scaleY(.08); }
+.privacy-box {
+  padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: rgba(21, 18, 19, .5);
+}
+.privacy-box summary {
+  cursor: pointer; font-weight: 600; font-size: 13px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 28px; list-style: none;
+}
+.privacy-box summary::-webkit-details-marker { display: none; }
+.privacy-box__body { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.hide-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.hide-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 34px; padding: 0 11px;
+  border: 1px solid var(--line-strong); border-radius: 999px;
+  font-size: 13px; color: var(--muted); cursor: pointer; user-select: none;
+}
+.hide-chip input { width: 15px; height: 15px; accent-color: var(--coral); margin: 0; }
+.hide-chip:has(input:checked) { border-color: var(--coral); background: rgba(255, 90, 78, .14); color: var(--cream); }
 .script { padding: 12px 14px; border-left: 2px solid var(--coral); color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
 .toast {
   position: fixed; z-index: 70; left: 50%; bottom: calc(var(--tabbar-h) + 20px);
@@ -471,6 +510,10 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
       </div>
       <p class="streak micro"><span class="dot"></span><span id="streak"></span></p>
     </div>
+    <div class="bday-strip" id="bdayStrip" hidden>
+      <span class="micro">Upcoming birthdays</span>
+      <div class="bday-list" id="bdayList"></div>
+    </div>
     <div class="recap-box" id="recapBox">
       <div class="recap-box__row">
         <button class="btn btn--primary" type="button" id="playRecapBtn"><svg class="icon"><use href="#i-sparkles"/></svg><span>Play Full Sunday Recap</span></button>
@@ -568,6 +611,24 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
       <div class="mood-chips" id="moodChips" role="radiogroup" aria-labelledby="moodLabel"></div>
       <span class="field__hint" id="voiceHint"></span>
     </div>
+    <details class="privacy-box" id="privacyBox">
+      <summary>
+        <span>Privacy &amp; surprise options</span>
+        <span class="micro" id="privacySummary">Visible to recipient</span>
+      </summary>
+      <div class="privacy-box__body">
+        <div class="field">
+          <label>Hide from people in this circle</label>
+          <div class="hide-chips" id="hideFromList"></div>
+          <span class="field__hint">Great for planning a surprise birthday party without spoiling it. Pulses are always private to this circle.</span>
+        </div>
+        <div class="field">
+          <label for="revealAt">Surprise reveal date &amp; time</label>
+          <input id="revealAt" type="datetime-local">
+          <span class="field__hint">Optional. Keeps this wish sealed from everyone else until this moment.</span>
+        </div>
+      </div>
+    </details>
     <p class="script" id="script"></p>
     <div class="row row--end sheet__actions">
       <button class="btn" type="button" id="preview"></button>
@@ -691,14 +752,18 @@ const CONFIG = {
    [J2] DEMO DATA - replaced by PulseAPI results when a backend is set
    daysAgo keeps "3 days ago" labels true on any date.
    ====================================================================== */
+function mmddOffset(daysFromNow) {
+  const d = new Date(Date.now() + daysFromNow * 86400000);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 const DEMO_MEMBERS = [
   { id: 'mom', name: 'Sunita', tag: 'Mom', city: 'Jaipur', tz: 'Asia/Kolkata', contact: 'new', daysAgo: 0, speaker: 'shalini_enhi_companion',
     text: 'Beta, the marigolds finally bloomed on the balcony. Your father claims it was his watering. Eat properly this week and call me when you are free.' },
   { id: 'brother', name: 'Arjun', tag: 'Brother', city: 'Toronto', tz: 'America/Toronto', contact: 'called', daysAgo: 3, speaker: 'shubh_enhi_companion',
     text: 'First real snow here. I walked to work like a penguin. The new project is going well, and I might be home for Holi if the tickets behave.' },
-  { id: 'grandpa', name: 'Harish', tag: 'Grandpa', city: 'Pune', tz: 'Asia/Kolkata', contact: 'new', daysAgo: 0, speaker: 'shubh_enhi_companion',
+  { id: 'grandpa', name: 'Harish', tag: 'Grandpa', city: 'Pune', tz: 'Asia/Kolkata', contact: 'new', daysAgo: 0, birthday: mmddOffset(1), speaker: 'shubh_enhi_companion',
     text: 'I beat the whole morning walking group at carrom today. Three games. Tell me something good from your week, and speak slowly.' },
-  { id: 'friend', name: 'Meera', tag: 'Best Friend', city: 'London', tz: 'Europe/London', contact: 'called', daysAgo: 6, speaker: 'ishita_enhi_companion',
+  { id: 'friend', name: 'Meera', tag: 'Best Friend', city: 'London', tz: 'Europe/London', contact: 'called', daysAgo: 6, birthday: mmddOffset(5), speaker: 'ishita_enhi_companion',
     text: 'I signed up for the pottery class. My first bowl looks like a potato but I love it. We are overdue for a long, silly phone call.' },
   { id: 'sister', name: 'Ananya', tag: 'Sister', city: 'Singapore', tz: 'Asia/Singapore', contact: 'messaged', daysAgo: 2, speaker: 'ishita_enhi_companion',
     text: 'Quick one before my flight. The interview went better than I expected. Keep your fingers crossed until Friday, please.' },
@@ -1482,6 +1547,8 @@ function buildCardItems() {
       sourceLanguage: p.sourceLanguage || null,
       languageCode: p.languageCode || null,
       mood: p.mood || 'none',
+      hiddenFrom: Array.isArray(p.hiddenFrom) ? p.hiddenFrom : [],
+      revealAt: p.revealAt || null,
       translated: Boolean(tr),
       track: {
         id: p.id,
@@ -1602,11 +1669,20 @@ function createPulseCard(item) {
     ? actionButton('delete', 'Delete', 'trash')
     : actionButton('reply', 'Reply', 'reply');
   const moodObj = item.mood && item.mood !== 'none' ? CONFIG.moods.find(m => m.id === item.mood) : null;
-  const voice = item.translated
+  const isSealed = item.revealAt && new Date(item.revealAt).getTime() > Date.now();
+  const hiddenCount = Array.isArray(item.hiddenFrom) ? item.hiddenFrom.length : 0;
+  const hiddenNames = hiddenCount === 1 ? (memberById(item.hiddenFrom[0])?.name || '1 member') : `${hiddenCount} members`;
+  const privacyLabel = isSealed
+    ? `Sealed until ${formatDate(new Date(item.revealAt))}`
+    : hiddenCount > 0
+      ? `Hidden from ${hiddenNames}`
+      : '';
+  const baseVoice = item.translated
     ? `Translated · ${langLabel(currentLanguage())}`
     : item.recorded
       ? (item.transcript ? `Transcript · ${item.sourceLanguage ? langLabel(item.sourceLanguage) : 'Voice note'}` : 'Voice note')
       : `Voice: ${CONFIG.tts.displayName}${moodObj ? ` · ${moodObj.label}` : ''}${SarvamTTS.enabled ? '' : ' (device demo)'}`;
+  const voice = privacyLabel ? `${privacyLabel} · ${baseVoice}` : baseVoice;
   const tools = [];
   if (appMode === 'real') {
     if (item.recorded && item.pulseId && !item.transcript) {
@@ -1859,6 +1935,68 @@ function renderSunday() {
   const strip = $('#strip');
   const current = $('.is-current', strip);
   strip.scrollLeft = current.offsetLeft - strip.offsetLeft - (strip.clientWidth - current.offsetWidth) / 2;
+  renderBirthdays();
+}
+
+/* ---- Upcoming birthdays strip ---- */
+function nextBirthdayInfo(mmdd, now = new Date()) {
+  if (!mmdd || !/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(mmdd)) return null;
+  const month = Number(mmdd.slice(0, 2));
+  const day = Number(mmdd.slice(3, 5));
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  let target = new Date(now.getFullYear(), month - 1, day, 12);
+  if (target < today) target = new Date(now.getFullYear() + 1, month - 1, day, 12);
+  const daysAway = Math.round((target - today) / DAY_MS);
+  return { date: target, daysAway };
+}
+
+function toLocalDateTimeInput(date, hour = 9, minute = 0) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function renderBirthdays() {
+  const strip = $('#bdayStrip');
+  const list = $('#bdayList');
+  if (!strip || !list) return;
+  const now = new Date();
+  const upcoming = members
+    .map(m => ({ member: m, info: nextBirthdayInfo(m.birthday, now) }))
+    .filter(x => x.info && x.info.daysAway <= 30)
+    .sort((a, b) => a.info.daysAway - b.info.daysAway);
+
+  if (upcoming.length === 0) {
+    strip.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+
+  strip.hidden = false;
+  list.replaceChildren(...upcoming.map(({ member, info }) => {
+    const when = info.daysAway === 0
+      ? 'Today!'
+      : info.daysAway === 1
+        ? 'Tomorrow'
+        : `In ${info.daysAway} days · ${formatDate(info.date)}`;
+    const wishBtn = h('button', { type: 'button', class: 'btn btn--primary' }, 'Send wish');
+    wishBtn.onclick = () => Composer.open(member.id, {
+      revealAt: info.daysAway > 0 ? toLocalDateTimeInput(info.date, 9, 0) : '',
+      openPrivacy: info.daysAway > 0,
+      presetText: `Happy birthday, ${member.name}! Wishing you the warmest year ahead.`
+    });
+    const planBtn = h('button', { type: 'button', class: 'btn' }, 'Plan surprise');
+    planBtn.onclick = () => Composer.open('family', {
+      hideFrom: [member.id],
+      openPrivacy: true,
+      presetText: `Shh! ${member.name}'s birthday is ${info.daysAway === 0 ? 'today' : info.daysAway === 1 ? 'tomorrow' : `on ${formatDate(info.date)}`}. Let's plan the surprise here!`
+    });
+    return h('div', { class: 'bday-card' },
+      h('div', { class: 'bday-card__info' },
+        h('strong', {}, `${member.name} (${member.tag})`),
+        h('span', { class: 'micro' }, when)),
+      h('div', { class: 'bday-card__actions' }, wishBtn, planBtn));
+  }));
 }
 
 /* ---- Archive grid ---- */
@@ -2050,6 +2188,42 @@ const Composer = (() => {
     }
   }
 
+  function selectedHiddenFrom() {
+    const host = $('#hideFromList');
+    if (!host) return [];
+    return [...host.querySelectorAll('input[type="checkbox"]:checked')].map(el => el.value);
+  }
+
+  function updatePrivacySummary() {
+    const summary = $('#privacySummary');
+    if (!summary) return;
+    const hidden = selectedHiddenFrom();
+    const revealVal = $('#revealAt')?.value || '';
+    if (hidden.length && revealVal) summary.textContent = `Hidden from ${hidden.length} · Sealed`;
+    else if (hidden.length) summary.textContent = `Hidden from ${hidden.length}`;
+    else if (revealVal) summary.textContent = 'Surprise reveal set';
+    else summary.textContent = 'Visible to recipient';
+  }
+
+  function renderHideFrom(preselected = []) {
+    const host = $('#hideFromList');
+    if (!host) return;
+    const preset = new Set(preselected);
+    const myMemberId = profileData?.myMember?.id || null;
+    const choices = members.filter(m => m.id !== myMemberId);
+    if (choices.length === 0) {
+      host.replaceChildren(h('span', { class: 'field__hint' }, 'Add more circle members to hide a pulse from someone.'));
+      updatePrivacySummary();
+      return;
+    }
+    host.replaceChildren(...choices.map(m => {
+      const cb = h('input', { type: 'checkbox', value: m.id, checked: preset.has(m.id) });
+      cb.addEventListener('change', updatePrivacySummary);
+      return h('label', { class: 'hide-chip' }, cb, `${m.name}`);
+    }));
+    updatePrivacySummary();
+  }
+
   function refresh() {
     const playing = Player.stateOf(previewId).playing;
     const moodInfo = CONFIG.moods.find(m => m.id === selectedMood);
@@ -2064,6 +2238,7 @@ const Composer = (() => {
     speaker.disabled = Boolean(note);
     translateBtn.disabled = !message.value.trim() || !CONFIG.translateEndpoint;
     $('#send').disabled = recording || !(note || message.value.trim());
+    updatePrivacySummary();
     setRecordButton();
   }
 
@@ -2072,6 +2247,8 @@ const Composer = (() => {
     recording = false;
     selectedMood = 'none';
     message.value = '';
+    if ($('#revealAt')) $('#revealAt').value = '';
+    if ($('#privacyBox')) $('#privacyBox').open = false;
     $('#recTime').textContent = `0:00 / ${formatDuration(CONFIG.maxRecordSeconds)}`;
     $('#recStatus').textContent = 'Optional. Up to 30 seconds.';
     drawMeter([]);
@@ -2172,6 +2349,9 @@ const Composer = (() => {
     event.preventDefault();
     if ($('#send').disabled) return;
     const spokenText = script();
+    const hiddenFrom = selectedHiddenFrom();
+    const rawReveal = $('#revealAt')?.value || '';
+    const revealAt = rawReveal ? new Date(rawReveal).toISOString() : null;
     const pulse = {
       id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       to: to.value,
@@ -2183,7 +2363,9 @@ const Composer = (() => {
       peaks: note?.peaks || null,
       speaker: speaker.value,
       languageCode: language.value || currentLanguage(),
-      mood: selectedMood
+      mood: selectedMood,
+      hiddenFrom,
+      revealAt
     };
 
     if (appMode === 'real') {
@@ -2237,6 +2419,7 @@ const Composer = (() => {
   speaker.addEventListener('change', () => { Player.stop(); refresh(); });
   transcribeBtn.addEventListener('click', transcribeRecording);
   translateBtn.addEventListener('click', translateMessage);
+  if ($('#revealAt')) $('#revealAt').addEventListener('change', updatePrivacySummary);
   $('#record').addEventListener('click', toggleRecording);
   $('#discard').addEventListener('click', () => { Player.stop(); note = null; $('#recStatus').textContent = 'Recording discarded.'; drawMeter([]); refresh(); });
   $('#preview').addEventListener('click', () => Player.toggle(previewTrack()));
@@ -2249,7 +2432,7 @@ const Composer = (() => {
   });
 
   return {
-    open(recipient = 'family') {
+    open(recipient = 'family', opts = {}) {
       Player.stop();
       reset();
       to.replaceChildren(h('option', { value: 'family' }, 'Whole Family'),
@@ -2258,6 +2441,10 @@ const Composer = (() => {
       language.replaceChildren(...CONFIG.languages.map(l => h('option', { value: l.code }, l.label)));
       language.value = currentLanguage();
       speaker.replaceChildren(...CONFIG.tts.speakers.map(s => h('option', { value: s.id }, s.label)));
+      if (opts.presetText) message.value = opts.presetText.slice(0, 380);
+      if (opts.revealAt && $('#revealAt')) $('#revealAt').value = opts.revealAt;
+      renderHideFrom(Array.isArray(opts.hideFrom) ? opts.hideFrom : []);
+      if (opts.openPrivacy && $('#privacyBox')) $('#privacyBox').open = true;
       $('#voiceHint').textContent = SarvamTTS.enabled
         ? `Spoken with Sarvam ${CONFIG.tts.displayName}.`
         : `Demo mode uses your device's voice. Your choice applies once Sarvam ${CONFIG.tts.displayName} is connected.`;
@@ -2367,13 +2554,14 @@ const CircleUI = (() => {
     const cityIn = h('input', { type: 'text', maxlength: '60', placeholder: 'e.g. Jaipur', value: existing?.city || '' });
     const tzIn = h('input', { type: 'text', maxlength: '64', placeholder: 'Asia/Kolkata', value: existing?.tz || 'Asia/Kolkata' });
     const phoneIn = h('input', { type: 'tel', maxlength: '30', placeholder: 'Optional phone with country code', value: existing?.phone || '' });
+    const bdayIn = h('input', { type: 'text', maxlength: '5', placeholder: 'Optional birthday (MM-DD, e.g. 04-19)', value: existing?.birthday || '' });
     const submitBtn = h('button', { type: 'submit', class: 'btn btn--primary' }, existing ? 'Save changes' : 'Add member');
     const cancelBtn = existing ? h('button', { type: 'button', class: 'btn' }, 'Cancel') : null;
     if (cancelBtn) cancelBtn.onclick = () => { editingId = null; render(); };
 
     const form = h('form', { class: 'invite-box' },
       h('span', { class: 'micro' }, existing ? 'Edit member' : 'Add a family member'),
-      nameIn, tagIn, cityIn, tzIn, phoneIn,
+      nameIn, tagIn, cityIn, tzIn, phoneIn, bdayIn,
       h('div', { class: 'row row--end' }, cancelBtn, submitBtn));
 
     form.addEventListener('submit', async e => {
@@ -2384,7 +2572,8 @@ const CircleUI = (() => {
         tag: tagIn.value.trim() || 'Family',
         city: cityIn.value.trim(),
         tz: tzIn.value.trim() || 'Asia/Kolkata',
-        phone: phoneIn.value.trim()
+        phone: phoneIn.value.trim(),
+        birthday: bdayIn.value.trim()
       };
       try {
         if (existing) await PulseAPI.updateMember(existing.id, payload);
