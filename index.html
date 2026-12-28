@@ -205,10 +205,20 @@ section { scroll-margin-top: var(--header-h); }
 .card.is-active { border-color: rgba(255, 90, 78, .55); cursor: auto; }
 .card__shade { position: absolute; inset: 0; background: #160a0e; opacity: 0; pointer-events: none; }
 .card__body { height: 100%; display: flex; flex-direction: column; padding: 20px 18px 18px; }
-.card__top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.tag { padding: 4px 9px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--cream); white-space: nowrap; }
-.card__place { display: flex; align-items: center; gap: 6px; text-align: right; }
+.card__top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.card__top-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tag { padding: 4px 9px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--cream); white-space: nowrap; flex: none; }
+.card__place { display: flex; align-items: center; gap: 5px; text-align: right; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card__place .icon { width: 13px; height: 13px; }
+.card__wa {
+  width: 30px; height: 30px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; border: 1px solid var(--line-strong);
+  color: var(--muted); text-decoration: none;
+  transition: color .18s, border-color .18s, background-color .18s;
+}
+.card__wa:hover { color: var(--cream); border-color: var(--coral); background: rgba(255, 90, 78, .12); }
+.card__wa .icon { width: 14px; height: 14px; }
 .card h3 { margin-top: 20px; font: 700 34px/1.05 var(--font-display); letter-spacing: -.035em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
 .card__status { margin-top: 6px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .card__status.is-new { color: var(--coral); }
@@ -253,6 +263,22 @@ section { scroll-margin-top: var(--header-h); }
 .week.is-done .week__state { color: var(--coral); }
 .week.is-current { border-color: var(--coral); }
 .week.is-future { border-style: dashed; }
+.recap-box {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; margin-bottom: 18px;
+  border: 1px solid var(--line); border-radius: 16px;
+  background: rgba(30, 25, 27, .78);
+}
+.recap-box__row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.recap-select {
+  min-height: var(--tap); padding: 0 12px;
+  border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--bg); font-size: 16px;
+}
+.recap-player { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.recap-player .player { margin: 0; }
+.recap-script summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--muted); min-height: 28px; display: inline-flex; align-items: center; }
+.recap-script .script { margin-top: 8px; }
 
 /* ---------- [C8] Archive grid ---------- */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 14px; }
@@ -289,6 +315,19 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
 .row--end { justify-content: flex-end; }
 .sheet__actions { position: sticky; bottom: 0; margin: 0 -22px -22px; padding: 12px 22px; background: var(--surface); border-top: 1px solid var(--line); }
 .recorder { padding: 14px; border: 1px dashed var(--line-strong); border-radius: 14px; display: flex; flex-direction: column; gap: 10px; }
+.stt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.stt-row select { flex: 1 1 150px; min-height: var(--tap); padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--bg); font-size: 16px; }
+.composer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.translate-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.translate-row select { flex: 1 1 140px; min-height: var(--tap); padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--bg); font-size: 16px; }
+.mood-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mood-chip {
+  min-height: 36px; padding: 0 12px;
+  border: 1px solid var(--line-strong); border-radius: 999px;
+  background: transparent; color: var(--muted); font-size: 13px; font-weight: 500;
+  transition: background-color .15s, border-color .15s, color .15s;
+}
+.mood-chip[aria-checked="true"] { background: var(--cream); border-color: var(--cream); color: var(--bg); font-weight: 600; }
 .meter { display: flex; align-items: center; gap: 2px; height: 34px; }
 .meter span { flex: 1; height: 100%; border-radius: 2px; background: var(--coral); transform: scaleY(.08); }
 .script { padding: 12px 14px; border-left: 2px solid var(--coral); color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
@@ -345,10 +384,16 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
   .carousel { margin-top: 12px; }
   .card__quote p { -webkit-line-clamp: 3; line-clamp: 3; }
 }
+@media (max-width: 520px) {
+  .composer-grid { grid-template-columns: 1fr; }
+  .recap-box__row .btn--primary { flex: 1 1 100%; }
+}
 @media (max-width: 420px) {
   .header__actions .btn { padding: 0 12px; font-size: 13px; }
   .card__body { padding-left: 14px; padding-right: 14px; }
   .card__actions { grid-template-columns: 1.35fr .95fr 1.1fr; }
+  .card__place { font-size: 10px; gap: 4px; }
+  .card__wa { width: 28px; height: 28px; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -375,6 +420,10 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
   <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.500"/></symbol>
   <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/></symbol>
   <symbol id="i-archive" viewBox="0 0 24 24"><path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/></symbol>
+  <symbol id="i-whatsapp" viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.7-1.2A9 9 0 1 0 12 3z"/><path d="M9.5 8.8c.2-.4.5-.4.8-.4h.6c.2 0 .4.1.5.4l.7 1.6c.1.2.1.4-.1.6l-.5.6c-.1.1-.2.3-.1.5.4.8 1.2 1.6 2 2 .2.1.4 0 .5-.1l.6-.5c.2-.2.4-.2.6-.1l1.6.7c.3.1.4.3.4.5v.6c0 .3 0 .6-.4.8-.5.3-1.5.5-2.8 0a9.4 9.4 0 0 1-4.3-4.3c-.5-1.3-.3-2.3 0-2.8z"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></symbol>
+  <symbol id="i-translate" viewBox="0 0 24 24"><path d="M4 5h12M10 3v2M6 5c1 4 4 7 8 9M14 5c-1 4-4 7-8 9M13 20l4-9 4 9M14.5 17h5"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.3 10.8l7.4-4.6M8.3 13.2l7.4 4.6"/></symbol>
 </svg>
 
 <header class="header">
@@ -421,6 +470,24 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
         <p id="sundayNote"></p>
       </div>
       <p class="streak micro"><span class="dot"></span><span id="streak"></span></p>
+    </div>
+    <div class="recap-box" id="recapBox">
+      <div class="recap-box__row">
+        <button class="btn btn--primary" type="button" id="playRecapBtn"><svg class="icon"><use href="#i-sparkles"/></svg><span>Play Full Sunday Recap</span></button>
+        <select class="recap-select" id="recapLang" aria-label="Recap language"></select>
+        <p class="field__hint" id="recapStatus" role="status"></p>
+      </div>
+      <div class="recap-player" id="recapPlayerWrap" hidden>
+        <div class="player" data-player="sunday-recap">
+          <button class="player__toggle" type="button" data-action="play" aria-label="Play Sunday recap"><svg class="icon icon--fill"><use href="#i-play"/></svg></button>
+          <div id="recapWave" style="flex:1;min-width:0"></div>
+          <span class="player__time micro" id="recapTime">0:45</span>
+        </div>
+        <details class="recap-script">
+          <summary>Read radio script</summary>
+          <p class="script" id="recapScript"></p>
+        </details>
+      </div>
     </div>
     <ol class="strip" id="strip" aria-label="Sunday check-ins"></ol>
   </section>
@@ -469,10 +536,36 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
       </div>
       <div class="meter" id="meter" aria-hidden="true"></div>
       <p class="field__hint" id="recStatus" role="status"></p>
+      <div class="stt-row" id="sttRow" hidden>
+        <select id="sttMode" aria-label="Transcription mode">
+          <option value="transcribe">Auto / Transcribe</option>
+          <option value="codemix">Code-Mix (Hinglish etc.)</option>
+          <option value="translate">Translate to English</option>
+        </select>
+        <button class="btn" type="button" id="transcribeBtn">Transcribe to text</button>
+        <span class="field__hint" style="width:100%">Tap Discard after transcribing to keep the text and use the AI voice.</span>
+      </div>
+    </div>
+    <div class="composer-grid">
+      <div class="field">
+        <label for="language">Language</label>
+        <select id="language"></select>
+      </div>
+      <div class="field">
+        <label for="speaker">Greeting voice</label>
+        <select id="speaker"></select>
+      </div>
+    </div>
+    <div class="translate-row">
+      <select id="translateMode" aria-label="Translation style">
+        <option value="modern-colloquial">Contemporary</option>
+        <option value="classic-colloquial">Heritage</option>
+      </select>
+      <button class="btn" type="button" id="translateBtn"><svg class="icon"><use href="#i-translate"/></svg>Translate to selected language</button>
     </div>
     <div class="field">
-      <label for="speaker">Greeting voice</label>
-      <select id="speaker"></select>
+      <label id="moodLabel">Voice mood</label>
+      <div class="mood-chips" id="moodChips" role="radiogroup" aria-labelledby="moodLabel"></div>
       <span class="field__hint" id="voiceHint"></span>
     </div>
     <p class="script" id="script"></p>
@@ -497,6 +590,7 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
       <span class="field__hint">Saved only in this browser.</span>
     </div>
     <div class="row row--end">
+      <a class="btn" id="whatsappShare" target="_blank" rel="noopener noreferrer"><svg class="icon"><use href="#i-whatsapp"/></svg>Share on WhatsApp</a>
       <button class="btn" type="button" id="markCalled">Mark as called</button>
       <a class="btn btn--primary" id="dial"><svg class="icon"><use href="#i-phone"/></svg>Call Now</a>
     </div>
@@ -539,19 +633,25 @@ dialog::backdrop { background: rgba(10, 5, 7, .72); -webkit-backdrop-filter: blu
    [J1] CONFIG - the only block you edit to connect real services
    ====================================================================== */
 const CONFIG = {
+  /* Public app URL included in WhatsApp share messages. */
+  appUrl: 'https://famday-pulse.ai.studio',
+
   /* PostgreSQL-backed REST API, e.g. 'https://api.example.com/v1'.
      Empty string = demo mode (localStorage only). Contract: see PulseAPI. */
   apiBaseUrl: '/api',
+
+  recapEndpoint: '/api/recap',
+  sttEndpoint: '/api/stt',
+  translateEndpoint: '/api/translate',
 
   tts: {
     /* URL of YOUR server route that forwards to Sarvam and adds the
        `api-subscription-key` header. Never put the key in this file.
        Empty string = demo mode (the browser's built-in voice). */
     endpoint: '/api/tts',
-    /* Sarvam's published model IDs are 'bulbul:v4-flash' and 'bulbul:v3'
-       (checked December 2026). `displayName` is UI text only. */
+    /* GA Sarvam REST TTS model ('bulbul:v4-flash' confirmed on docs.sarvam.ai). */
     model: 'bulbul:v4-flash',
-    displayName: 'Bulbul V4 Pro',
+    displayName: 'Bulbul V4 Flash',
     languageCode: 'en-IN',
     speakers: [
       { id: 'shalini_enhi_companion', label: 'Shalini (female)' },
@@ -559,6 +659,29 @@ const CONFIG = {
       { id: 'ishita_enhi_companion',  label: 'Ishita (female)' }
     ]
   },
+
+  languages: [
+    { code: 'en-IN', label: 'English (India)' },
+    { code: 'hi-IN', label: 'Hindi' },
+    { code: 'mr-IN', label: 'Marathi' },
+    { code: 'bn-IN', label: 'Bengali' },
+    { code: 'ta-IN', label: 'Tamil' },
+    { code: 'te-IN', label: 'Telugu' },
+    { code: 'gu-IN', label: 'Gujarati' },
+    { code: 'kn-IN', label: 'Kannada' },
+    { code: 'ml-IN', label: 'Malayalam' },
+    { code: 'pa-IN', label: 'Punjabi' },
+    { code: 'od-IN', label: 'Odia' }
+  ],
+
+  moods: [
+    { id: 'none',    label: 'Natural' },
+    { id: 'warm',    label: 'Warm' },
+    { id: 'funny',   label: 'Funny' },
+    { id: 'proud',   label: 'Proud' },
+    { id: 'whisper', label: 'Whisper' },
+    { id: 'soft',    label: 'Gentle' }
+  ],
 
   maxRecordSeconds: 30,
   storageKey: 'famday-pulse:v1'
@@ -668,6 +791,27 @@ function sundayOf(date) {
 const addWeeks = (date, n) => { const d = new Date(date); d.setDate(d.getDate() + 7 * n); return d; };
 const dayKey = d => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 
+function whatsappShareUrl(text, phone = '') {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const base = digits.length >= 7 ? `https://wa.me/${digits}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(text)}`;
+}
+
+function mimeToExt(mime = '') {
+  const clean = String(mime).split(';')[0].trim().toLowerCase();
+  if (clean.includes('mp4') || clean.includes('m4a')) return 'mp4';
+  if (clean.includes('ogg')) return 'ogg';
+  if (clean.includes('mpeg') || clean.includes('mp3')) return 'mp3';
+  if (clean.includes('wav')) return 'wav';
+  if (clean.includes('aac')) return 'aac';
+  return 'webm';
+}
+
+async function dataUrlToBlob(dataUrl) {
+  const res = await fetch(dataUrl);
+  return res.blob();
+}
+
 /* ======================================================================
    [J4] STORAGE - everything the user creates, in one localStorage record
    { seededAt, pulses: [Pulse], contacts: {memberId: {phone, calledAt}}, heard: {id: ISO date} }
@@ -710,19 +854,7 @@ const Store = (() => {
  *   pulses(id, circle_id, to_member_id NULL, body, audio_url, duration_s, speaker, created_at)
  *   calls(id, member_id, called_at)
  */
-const LANGUAGE_OPTIONS = [
-  { code: 'en-IN', label: 'English (India)' },
-  { code: 'hi-IN', label: 'Hindi' },
-  { code: 'bn-IN', label: 'Bengali' },
-  { code: 'gu-IN', label: 'Gujarati' },
-  { code: 'kn-IN', label: 'Kannada' },
-  { code: 'ml-IN', label: 'Malayalam' },
-  { code: 'mr-IN', label: 'Marathi' },
-  { code: 'od-IN', label: 'Odia' },
-  { code: 'pa-IN', label: 'Punjabi' },
-  { code: 'ta-IN', label: 'Tamil' },
-  { code: 'te-IN', label: 'Telugu' }
-];
+const LANGUAGE_OPTIONS = CONFIG.languages;
 
 const PulseAPI = {
   async getHeaders(extra = {}) {
@@ -765,15 +897,45 @@ const PulseAPI = {
   fetchSentPulses()      { return this.request('/pulses'); },
   fetchStreaks()         { return this.request('/streaks'); },
   fetchVoices()          { return this.request('/tts/voices'); },
-  transcribePulse(pulseId) { return this.request('/transcribe', { method: 'POST', body: JSON.stringify({ pulseId }) }); },
-  translateText(text, targetLang, sourceLang = 'auto') {
+  transcribePulse(pulseId, mode = 'transcribe') {
+    return this.request('/transcribe', { method: 'POST', body: JSON.stringify({ pulseId, mode }) });
+  },
+  async transcribeBlob(blob, filename, mode = 'transcribe') {
+    if (!CONFIG.sttEndpoint) return null;
+    const token = window.FamdayAuth ? await window.FamdayAuth.getIdToken() : null;
+    if (!token) throw new Error('Sign in required to transcribe audio.');
+    const form = new FormData();
+    form.append('file', blob, filename);
+    form.append('mode', mode);
+    const res = await fetch(CONFIG.sttEndpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form
+    });
+    if (!res.ok) {
+      let detail = `Transcription failed (${res.status})`;
+      try { const body = await res.json(); if (body?.error) detail = body.error; } catch (_) {}
+      throw new Error(detail);
+    }
+    return res.json();
+  },
+  translateText(text, targetLang, sourceLang = 'auto', mode = '') {
+    const payload = {
+      text,
+      target_language_code: targetLang,
+      source_language_code: sourceLang
+    };
+    if (mode) payload.mode = mode;
     return this.request('/translate', {
       method: 'POST',
-      body: JSON.stringify({
-        text,
-        target_language_code: targetLang,
-        source_language_code: sourceLang
-      })
+      body: JSON.stringify(payload)
+    });
+  },
+  async generateRecap(payload) {
+    if (!CONFIG.recapEndpoint) return null;
+    return this.request('/recap', {
+      method: 'POST',
+      body: JSON.stringify(payload)
     });
   },
   savePulse(pulse)       { return this.request('/pulses', { method: 'POST', body: JSON.stringify(pulse) }); },
@@ -788,11 +950,12 @@ const PulseAPI = {
 const SarvamTTS = {
   cache: new Map(),
   get enabled() { return Boolean(CONFIG.tts.endpoint); },
-  async synthesize(text, speaker, languageCode = CONFIG.tts.languageCode) {
+  async synthesize(text, speaker, languageCode = CONFIG.tts.languageCode, mood = 'none') {
     if (!this.enabled) return null;
     const token = window.FamdayAuth ? await window.FamdayAuth.getIdToken() : null;
     if (!token) throw new Error('Sign in required for Sarvam voice');
-    const key = `${languageCode}|${speaker}|${text}`;
+    const safeMood = mood || 'none';
+    const key = `${languageCode}|${speaker}|${safeMood}|${text}`;
     if (this.cache.has(key)) return this.cache.get(key);
     const res = await fetch(CONFIG.tts.endpoint, {
       method: 'POST',
@@ -804,7 +967,8 @@ const SarvamTTS = {
         text,
         speaker,
         model: CONFIG.tts.model,
-        language_code: languageCode
+        language_code: languageCode,
+        mood: safeMood
       })
     });
     if (!res.ok) {
@@ -909,7 +1073,7 @@ const Player = (() => {
     } else if (!cur.audio && !src && SarvamTTS.enabled) {
       const lang = cur.track.languageCode || currentLanguage();
       const voiceSpeaker = cur.track.speaker || voiceCatalog?.speakersByLanguage?.[lang] || CONFIG.tts.speakers[0].id;
-      try { src = await SarvamTTS.synthesize(cur.track.text, voiceSpeaker, lang); }
+      try { src = await SarvamTTS.synthesize(cur.track.text, voiceSpeaker, lang, cur.track.mood || 'none'); }
       catch (err) { console.warn(err); toast(err.message || 'Sarvam voice is unavailable. Using the device voice.'); }
       if (myToken !== token) return;   // user moved on while we waited
     }
@@ -1005,11 +1169,12 @@ const Recorder = (() => {
         if (session !== s) return;            // cancelled: drop the audio
         session = null;
         const duration = clamp((performance.now() - began) / 1000, 1, CONFIG.maxRecordSeconds);
-        const audio = await toDataUrl(new Blob(chunks, { type: s.recorder.mimeType }));
+        const mimeType = s.recorder.mimeType || 'audio/webm';
+        const audio = await toDataUrl(new Blob(chunks, { type: mimeType }));
         // Reduce the live levels to 40 bars for the card waveform.
         const peaks = Array.from({ length: 40 }, (_, i) =>
           Math.max(.12, s.levels[Math.floor(i * s.levels.length / 40)] || .12));
-        onDone({ audio, duration: Math.round(duration), peaks });
+        onDone({ audio, mimeType, duration: Math.round(duration), peaks });
       };
       s.recorder.start();
 
@@ -1315,6 +1480,8 @@ function buildCardItems() {
       originalText: baseText,
       transcript: p.transcript || null,
       sourceLanguage: p.sourceLanguage || null,
+      languageCode: p.languageCode || null,
+      mood: p.mood || 'none',
       translated: Boolean(tr),
       track: {
         id: p.id,
@@ -1322,7 +1489,8 @@ function buildCardItems() {
         duration: p.duration,
         audio: tr ? null : p.audio,
         speaker: tr ? tr.speaker : p.speaker,
-        languageCode: tr ? tr.lang : (p.sourceLanguage || lang)
+        languageCode: tr ? tr.lang : (p.languageCode || p.sourceLanguage || lang),
+        mood: tr ? 'none' : (p.mood || 'none')
       },
       quote: shownQuote, peaks: p.peaks || peaksFor(p.id), recorded: Boolean(p.audio)
     };
@@ -1433,11 +1601,12 @@ function createPulseCard(item) {
   const second = item.sent
     ? actionButton('delete', 'Delete', 'trash')
     : actionButton('reply', 'Reply', 'reply');
+  const moodObj = item.mood && item.mood !== 'none' ? CONFIG.moods.find(m => m.id === item.mood) : null;
   const voice = item.translated
     ? `Translated · ${langLabel(currentLanguage())}`
     : item.recorded
       ? (item.transcript ? `Transcript · ${item.sourceLanguage ? langLabel(item.sourceLanguage) : 'Voice note'}` : 'Voice note')
-      : `Voice: ${CONFIG.tts.displayName}${SarvamTTS.enabled ? '' : ' (device demo)'}`;
+      : `Voice: ${CONFIG.tts.displayName}${moodObj ? ` · ${moodObj.label}` : ''}${SarvamTTS.enabled ? '' : ' (device demo)'}`;
   const tools = [];
   if (appMode === 'real') {
     if (item.recorded && item.pulseId && !item.transcript) {
@@ -1451,10 +1620,24 @@ function createPulseCard(item) {
       }, item.translated ? 'Original' : 'Translate'));
     }
   }
+  const shareText = item.quote && item.quote !== 'No pulse yet'
+    ? `${item.name} on Famday-pulse: "${item.quote.slice(0, 180)}" — ${CONFIG.appUrl}`
+    : `Check out our weekly family updates on Famday-pulse: ${CONFIG.appUrl}`;
+  const memberPhone = item.callId ? (Store.data.contacts[item.callId]?.phone || memberById(item.callId)?.phone || '') : '';
+  const waLink = h('a', {
+    class: 'card__wa',
+    href: whatsappShareUrl(shareText, memberPhone),
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    'aria-label': `Share ${item.name}'s pulse on WhatsApp`,
+    title: 'Share on WhatsApp'
+  }, icon('whatsapp'));
 
   return h('article', { class: 'card', 'data-id': item.id, 'aria-label': `${item.name}, ${item.tag}` },
     h('div', { class: 'card__body' },
-      h('div', { class: 'card__top' }, h('span', { class: 'tag micro' }, item.tag), createPlaceLine(item)),
+      h('div', { class: 'card__top' },
+        h('span', { class: 'tag micro' }, item.tag),
+        h('div', { class: 'card__top-right' }, createPlaceLine(item), waLink)),
       h('h3', {}, item.name),
       h('p', { class: `card__status${item.isNew ? ' is-new' : ''}` },
         item.isNew ? h('span', { class: 'dot dot--live' }) : null, item.status),
@@ -1512,7 +1695,8 @@ function syncPlayers() {
   document.querySelectorAll('[data-player]').forEach(player => {
     const id = player.dataset.player;
     const { playing, progress } = Player.stateOf(id);
-    const host = player.closest('.card, .entry');
+    const host = player.closest('.card, .entry, .recap-box');
+    if (!host) return;
     const played = $('.wave__layer--played', player);
     if (played) played.style.clipPath = `inset(0 ${100 - progress * 100}% 0 0)`;
     if (player.dataset.playing === String(playing)) return;   // icons change rarely
@@ -1525,6 +1709,109 @@ function syncPlayers() {
     });
   });
 }
+
+/* ---- Sunday Family Radio Recap ---- */
+let recapItem = null;
+const recapCache = new Map();
+const SundayRecap = (() => {
+  const btn = $('#playRecapBtn');
+  const langSel = $('#recapLang');
+  const statusEl = $('#recapStatus');
+  const wrap = $('#recapPlayerWrap');
+  const waveHost = $('#recapWave');
+  const timeEl = $('#recapTime');
+  const scriptEl = $('#recapScript');
+
+  langSel.replaceChildren(...CONFIG.languages.map(l => h('option', { value: l.code }, l.label)));
+  langSel.value = CONFIG.tts.languageCode;
+  waveHost.replaceChildren(createWaveform(peaksFor('sunday-recap', 48)));
+
+  function currentPulsesForRecap() {
+    const source = [...activePulses(), ...members.filter(m => m.text && m.text !== 'No pulse yet')]
+      .slice(0, 12)
+      .map(p => ({
+        from: p.name ? `${p.name} (${p.tag || 'Family'})` : 'You',
+        text: p.transcript || p.text || ''
+      }))
+      .filter(p => p.text.trim().length > 0);
+    return source;
+  }
+
+  function cacheKeyFor(lang, list) {
+    const raw = `${lang}|${list.map(p => `${p.from}:${p.text}`).join('||')}`;
+    let hash = 0;
+    for (let i = 0; i < raw.length; i++) hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
+    return `${lang}|${hash}`;
+  }
+
+  function showRecap(data) {
+    recapItem = {
+      id: 'sunday-recap',
+      track: {
+        id: 'sunday-recap',
+        text: data.script,
+        duration: data.duration_estimate || estimateSeconds(data.script),
+        audio: data.audio_data_url,
+        speaker: data.speaker,
+        languageCode: data.language_code
+      }
+    };
+    scriptEl.textContent = data.script;
+    timeEl.textContent = formatDuration(recapItem.track.duration);
+    wrap.hidden = false;
+    syncPlayers();
+  }
+
+  async function run() {
+    const lang = langSel.value || currentLanguage();
+    const list = currentPulsesForRecap();
+    if (!CONFIG.recapEndpoint) {
+      statusEl.textContent = 'Recap endpoint is disabled in demo mode.';
+      return;
+    }
+    if (appMode !== 'real') {
+      statusEl.textContent = 'Sign in with Google to generate your family radio recap.';
+      toast('Sign in to play the AI Sunday Recap');
+      return;
+    }
+    if (!list.length) {
+      statusEl.textContent = 'Add a family pulse first to create this Sunday’s recap.';
+      return;
+    }
+    const key = cacheKeyFor(lang, list);
+    if (recapCache.has(key)) {
+      const cached = recapCache.get(key);
+      showRecap(cached);
+      statusEl.textContent = 'Ready from cache.';
+      Player.toggle(recapItem.track);
+      return;
+    }
+    btn.disabled = true;
+    statusEl.textContent = 'Writing and voicing your Sunday recap...';
+    try {
+      const data = await PulseAPI.generateRecap({ language_code: lang, pulses: list });
+      if (!data?.audio_data_url) throw new Error('Recap returned no audio.');
+      recapCache.set(key, data);
+      showRecap(data);
+      statusEl.textContent = `Recap ready (${data.chunks_count || 1} part${data.chunks_count === 1 ? '' : 's'}).`;
+      Player.toggle(recapItem.track);
+    } catch (err) {
+      statusEl.textContent = err.message || 'Could not generate Sunday recap.';
+      toast(statusEl.textContent);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  btn.addEventListener('click', run);
+  langSel.addEventListener('change', () => {
+    statusEl.textContent = `Next recap language: ${langLabel(langSel.value)}.`;
+  });
+
+  return {
+    syncLang(code) { if (code && CONFIG.languages.some(l => l.code === code)) langSel.value = code; }
+  };
+})();
 
 /* ---- This Sunday strip ---- */
 function renderSunday() {
@@ -1698,13 +1985,40 @@ const Composer = (() => {
   const dialog = $('#composer');
   const to = $('#to');
   const message = $('#message');
+  const language = $('#language');
   const speaker = $('#speaker');
+  const moodChips = $('#moodChips');
+  const sttRow = $('#sttRow');
+  const sttMode = $('#sttMode');
+  const transcribeBtn = $('#transcribeBtn');
+  const translateMode = $('#translateMode');
+  const translateBtn = $('#translateBtn');
   const meter = $('#meter');
   let note = null;          // finished recording
   let recording = false;    // true from "Record" tap until audio is ready
+  let selectedMood = 'none';
   const previewId = 'composer-preview';
 
   meter.append(...Array.from({ length: 48 }, () => h('span')));
+
+  function renderMoodChips() {
+    moodChips.replaceChildren(...CONFIG.moods.map(m => {
+      const btn = h('button', {
+        type: 'button',
+        class: 'mood-chip',
+        role: 'radio',
+        'aria-checked': String(selectedMood === m.id),
+        'data-mood': m.id
+      }, m.label);
+      btn.addEventListener('click', () => {
+        selectedMood = m.id;
+        Player.stop();
+        renderMoodChips();
+        refresh();
+      });
+      return btn;
+    }));
+  }
 
   /** What the synthesized voice will say. */
   function script() {
@@ -1718,7 +2032,9 @@ const Composer = (() => {
     text: script(),
     duration: note ? note.duration : estimateSeconds(script()),
     audio: note?.audio,
-    speaker: speaker.value
+    speaker: speaker.value,
+    languageCode: language.value || currentLanguage(),
+    mood: selectedMood
   });
 
   function setRecordButton() {
@@ -1736,12 +2052,17 @@ const Composer = (() => {
 
   function refresh() {
     const playing = Player.stateOf(previewId).playing;
+    const moodInfo = CONFIG.moods.find(m => m.id === selectedMood);
     $('#charCount').textContent = `${message.value.length} of 380 characters`;
-    $('#script').textContent = note ? 'Your recording will be sent as it is.' : script();
+    $('#script').textContent = note
+      ? 'Your recording will be sent as it is.'
+      : `${moodInfo && moodInfo.id !== 'none' ? `[${moodInfo.label}] ` : ''}${script()}`;
     $('#preview').replaceChildren(icon(playing ? 'pause' : 'play', true),
       playing ? 'Pause preview' : note ? 'Play recording' : 'Preview voice');
     $('#discard').hidden = !note || recording;
+    sttRow.hidden = !note || recording || !CONFIG.sttEndpoint;
     speaker.disabled = Boolean(note);
+    translateBtn.disabled = !message.value.trim() || !CONFIG.translateEndpoint;
     $('#send').disabled = recording || !(note || message.value.trim());
     setRecordButton();
   }
@@ -1749,10 +2070,12 @@ const Composer = (() => {
   function reset() {
     note = null;
     recording = false;
+    selectedMood = 'none';
     message.value = '';
     $('#recTime').textContent = `0:00 / ${formatDuration(CONFIG.maxRecordSeconds)}`;
     $('#recStatus').textContent = 'Optional. Up to 30 seconds.';
     drawMeter([]);
+    renderMoodChips();
   }
 
   async function toggleRecording() {
@@ -1788,6 +2111,63 @@ const Composer = (() => {
     }
   }
 
+  async function transcribeRecording() {
+    if (!note?.audio) return;
+    if (appMode !== 'real') {
+      toast('Sign in with Google to transcribe voice notes.');
+      return;
+    }
+    transcribeBtn.disabled = true;
+    transcribeBtn.textContent = 'Transcribing...';
+    try {
+      const blob = await dataUrlToBlob(note.audio);
+      const ext = mimeToExt(note.mimeType || blob.type);
+      const res = await PulseAPI.transcribeBlob(blob, `pulse.${ext}`, sttMode.value);
+      const text = res?.transcript?.trim() || '';
+      if (!text) {
+        toast('No clear speech was detected.');
+      } else {
+        const combined = message.value.trim() ? `${message.value.trim()} ${text}` : text;
+        message.value = combined.slice(0, 380);
+        if (res.language_code && res.language_code !== 'unknown' && CONFIG.languages.some(l => l.code === res.language_code)) {
+          language.value = res.language_code;
+        }
+        refresh();
+        toast('Transcript added to message');
+      }
+    } catch (err) {
+      toast(err.message || 'Could not transcribe recording.');
+    } finally {
+      transcribeBtn.disabled = false;
+      transcribeBtn.textContent = 'Transcribe to text';
+    }
+  }
+
+  async function translateMessage() {
+    const original = message.value.trim();
+    if (!original) return;
+    if (appMode !== 'real') {
+      toast('Sign in with Google to translate messages.');
+      return;
+    }
+    translateBtn.disabled = true;
+    try {
+      const res = await PulseAPI.translateText(original, language.value, 'auto', translateMode.value);
+      if (res?.translated_text) {
+        message.value = res.translated_text.slice(0, 380);
+        refresh();
+        toast(`Translated to ${langLabel(language.value)}`, 'Undo', () => {
+          message.value = original;
+          refresh();
+        });
+      }
+    } catch (err) {
+      toast(err.message || 'Could not translate message.');
+    } finally {
+      refresh();
+    }
+  }
+
   async function send(event) {
     event.preventDefault();
     if ($('#send').disabled) return;
@@ -1801,7 +2181,9 @@ const Composer = (() => {
       duration: note ? note.duration : estimateSeconds(spokenText),
       audio: note?.audio || null,
       peaks: note?.peaks || null,
-      speaker: speaker.value
+      speaker: speaker.value,
+      languageCode: language.value || currentLanguage(),
+      mood: selectedMood
     };
 
     if (appMode === 'real') {
@@ -1851,7 +2233,10 @@ const Composer = (() => {
 
   to.addEventListener('change', () => { Player.stop(); refresh(); });
   message.addEventListener('input', () => { Player.stop(); refresh(); });
+  language.addEventListener('change', () => { Player.stop(); refresh(); });
   speaker.addEventListener('change', () => { Player.stop(); refresh(); });
+  transcribeBtn.addEventListener('click', transcribeRecording);
+  translateBtn.addEventListener('click', translateMessage);
   $('#record').addEventListener('click', toggleRecording);
   $('#discard').addEventListener('click', () => { Player.stop(); note = null; $('#recStatus').textContent = 'Recording discarded.'; drawMeter([]); refresh(); });
   $('#preview').addEventListener('click', () => Player.toggle(previewTrack()));
@@ -1870,6 +2255,8 @@ const Composer = (() => {
       to.replaceChildren(h('option', { value: 'family' }, 'Whole Family'),
         ...members.map(m => h('option', { value: m.id }, `${m.name} (${m.tag})`)));
       to.value = recipient;
+      language.replaceChildren(...CONFIG.languages.map(l => h('option', { value: l.code }, l.label)));
+      language.value = currentLanguage();
       speaker.replaceChildren(...CONFIG.tts.speakers.map(s => h('option', { value: s.id }, s.label)));
       $('#voiceHint').textContent = SarvamTTS.enabled
         ? `Spoken with Sarvam ${CONFIG.tts.displayName}.`
@@ -1884,6 +2271,7 @@ const CallSheet = (() => {
   const dialog = $('#callSheet');
   const phone = $('#phone');
   const dial = $('#dial');
+  const waShare = $('#whatsappShare');
   let member = null;
 
   function updateDialLink() {
@@ -1892,6 +2280,10 @@ const CallSheet = (() => {
     if (valid) dial.href = `tel:${number}`; else dial.removeAttribute('href');
     dial.setAttribute('aria-disabled', String(!valid));
     dial.style.opacity = valid ? 1 : .45;
+    if (member) {
+      const shareText = `Thinking of you, ${member.name}! Listen to this week's family voice check-ins on Famday-pulse: ${CONFIG.appUrl}`;
+      waShare.href = whatsappShareUrl(shareText, phone.value.trim());
+    }
   }
 
   phone.addEventListener('input', () => {
@@ -2198,6 +2590,7 @@ async function refreshRealSession() {
     appMode = 'real';
     profileData = me;
     CONFIG.tts.languageCode = me.user.preferredLanguage || CONFIG.tts.languageCode;
+    SundayRecap.syncLang(CONFIG.tts.languageCode);
     members = Array.isArray(circleMembers) ? circleMembers : [];
     archive = Array.isArray(history) ? history : [];
     realPulses = Array.isArray(sent) ? sent.filter(p => p.isMine) : [];
@@ -2242,8 +2635,10 @@ function enterDemoMode() {
     const button = e.target.closest('[data-action]');
     if (e.target.closest('[data-close]')) e.target.closest('dialog').close();
     if (!button) return;
-    const host = button.closest('.card, .entry');
-    const item = host && [...cardItems, ...archiveItems].find(c => c.id === host.dataset.id);
+    const host = button.closest('.card, .entry, .recap-box');
+    const lookupId = host?.dataset.id || button.closest('[data-player]')?.dataset.player;
+    const pool = recapItem ? [recapItem, ...cardItems, ...archiveItems] : [...cardItems, ...archiveItems];
+    const item = lookupId && pool.find(c => c.id === lookupId);
 
     switch (button.dataset.action) {
       case 'account':

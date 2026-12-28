@@ -8,7 +8,9 @@ import type { AuthRequest } from '../src/middleware/auth.ts';
 import { mediaStorage } from './media-storage.ts';
 import {
   ALLOWED_LANGUAGE_CODES,
+  ALLOWED_STT_MODES,
   checkRateLimit,
+  handleRecapRequest,
   isUserAllowedForSarvam,
   MAX_STT_AUDIO_BYTES,
   requireSarvamAccess,
@@ -1102,80 +1104,87 @@ apiRouter.post('/calls', async (req: AuthRequest, res) => {
   }
 });
 
-// POST /api/transcribe — Sarvam saaras:v4 speech-to-text (supports multipart file OR JSON { pulseId } / { audio }).
-apiRouter.post(
-  '/transcribe',
-  (req: AuthRequest, res, next) => {
-    if (req.is('multipart/form-data')) {
-      uploadAudio.single('file')(req, res, (err: unknown) => {
-        if (err) {
-          sendError(res, 400, 'Voice note upload must be a single audio file under 1 MB.');
-          return;
-        }
-        next();
+// Shared Sarvam saaras:v4 speech-to-text handler for /api/transcribe and /api/stt.
+const parseSttUpload = (req: AuthRequest, res: Response, next: () => void) => {
+  if (req.is('multipart/form-data')) {
+    uploadAudio.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        sendError(res, 400, 'Voice note upload must be a single audio file under 1 MB.');
+        return;
+      }
+      next();
+    });
+    return;
+  }
+  next();
+};
+
+const handleSttRoute = async (req: AuthRequest, res: Response) => {
+  if (!checkRateLimit(req, res)) return;
+  if (!(await requireSarvamAccess(req, res))) return;
+
+  try {
+    const me = await getOrCreateUser(req);
+    const ctx = await getActiveCircleContext(me);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawMode =
+      typeof body['mode'] === 'string' && body['mode'].trim()
+        ? body['mode'].trim().toLowerCase()
+        : 'transcribe';
+    const mode = ALLOWED_STT_MODES.has(rawMode) ? rawMode : 'transcribe';
+
+    // Case 1: Multipart uploaded file (matches Sarvam REST multipart flow).
+    if (req.file) {
+      const result = await transcribeAudioBuffer(req.file.buffer, req.file.mimetype, req.user!.uid, mode);
+      res.setHeader('X-STT-Cache', 'MISS');
+      res.json({
+        transcript: result.transcript,
+        language_code: result.languageCode,
+        mode: result.mode,
+        cached: false,
       });
       return;
     }
-    next();
-  },
-  async (req: AuthRequest, res) => {
-    if (!checkRateLimit(req, res)) return;
-    if (!(await requireSarvamAccess(req, res))) return;
 
-    try {
-      const me = await getOrCreateUser(req);
-      const ctx = await getActiveCircleContext(me);
+    const pulseId = cleanText(body['pulseId'], 80);
 
-      // Case 1: Multipart uploaded file (matches Sarvam REST multipart flow).
-      if (req.file) {
-        const result = await transcribeAudioBuffer(req.file.buffer, req.file.mimetype, req.user!.uid);
-        res.setHeader('X-STT-Cache', 'MISS');
+    // Case 2: Transcribe an existing stored pulse and cache result in PostgreSQL (only default mode).
+    if (pulseId) {
+      if (!ctx.circle) {
+        sendError(res, 404, 'Pulse not found.');
+        return;
+      }
+      const [pulse] = await db
+        .select()
+        .from(pulses)
+        .where(and(eq(pulses.id, pulseId), eq(pulses.circleId, ctx.circle.id)))
+        .limit(1);
+      if (!pulse || !canViewPulse(pulse, me, ctx.myMember)) {
+        sendError(res, 404, 'Pulse not found.');
+        return;
+      }
+      if (mode === 'transcribe' && pulse.transcript) {
+        res.setHeader('X-STT-Cache', 'HIT');
         res.json({
-          transcript: result.transcript,
-          language_code: result.languageCode,
-          cached: false,
+          transcript: pulse.transcript,
+          language_code: pulse.sourceLanguage || 'unknown',
+          mode,
+          cached: true,
         });
         return;
       }
+      if (!pulse.mediaId) {
+        sendError(res, 400, 'This pulse does not have a voice recording.');
+        return;
+      }
+      const stored = await mediaStorage.getById(pulse.mediaId, ctx.circle.id);
+      if (!stored) {
+        sendError(res, 404, 'Voice recording not found.');
+        return;
+      }
 
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const pulseId = cleanText(body['pulseId'], 80);
-
-      // Case 2: Transcribe an existing stored pulse and cache result in PostgreSQL.
-      if (pulseId) {
-        if (!ctx.circle) {
-          sendError(res, 404, 'Pulse not found.');
-          return;
-        }
-        const [pulse] = await db
-          .select()
-          .from(pulses)
-          .where(and(eq(pulses.id, pulseId), eq(pulses.circleId, ctx.circle.id)))
-          .limit(1);
-        if (!pulse || !canViewPulse(pulse, me, ctx.myMember)) {
-          sendError(res, 404, 'Pulse not found.');
-          return;
-        }
-        if (pulse.transcript) {
-          res.setHeader('X-STT-Cache', 'HIT');
-          res.json({
-            transcript: pulse.transcript,
-            language_code: pulse.sourceLanguage || 'unknown',
-            cached: true,
-          });
-          return;
-        }
-        if (!pulse.mediaId) {
-          sendError(res, 400, 'This pulse does not have a voice recording.');
-          return;
-        }
-        const stored = await mediaStorage.getById(pulse.mediaId, ctx.circle.id);
-        if (!stored) {
-          sendError(res, 404, 'Voice recording not found.');
-          return;
-        }
-
-        const result = await transcribeAudioBuffer(stored.buffer, stored.mimeType, req.user!.uid);
+      const result = await transcribeAudioBuffer(stored.buffer, stored.mimeType, req.user!.uid, mode);
+      if (mode === 'transcribe') {
         const savedLang = result.languageCode !== 'unknown' ? result.languageCode : null;
         await db
           .update(pulses)
@@ -1184,38 +1193,73 @@ apiRouter.post(
             sourceLanguage: savedLang,
           })
           .where(and(eq(pulses.id, pulse.id), eq(pulses.circleId, ctx.circle.id)));
-
-        res.setHeader('X-STT-Cache', 'MISS');
-        res.json({
-          transcript: result.transcript,
-          language_code: result.languageCode,
-          cached: false,
-        });
-        return;
       }
 
-      // Case 3: JSON base64 data URL (e.g. composer preview).
-      const audioDataUrl = typeof body['audio'] === 'string' ? body['audio'] : '';
-      const match = /^data:([^;,]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(audioDataUrl);
-      if (!match) {
-        sendError(res, 400, 'Provide a multipart audio file, pulseId, or base64 audio data URL.');
-        return;
-      }
-      const mimeType = match[1].trim().toLowerCase();
-      const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-      const result = await transcribeAudioBuffer(buffer, mimeType, req.user!.uid);
       res.setHeader('X-STT-Cache', 'MISS');
       res.json({
         transcript: result.transcript,
         language_code: result.languageCode,
+        mode: result.mode,
         cached: false,
       });
-    } catch (err) {
-      const status =
-        err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
-          ? err.status
-          : 400;
-      sendError(res, status, err instanceof Error ? err.message : 'Transcription failed.');
+      return;
     }
-  },
-);
+
+    // Case 3: JSON base64 data URL (e.g. composer preview).
+    const audioDataUrl = typeof body['audio'] === 'string' ? body['audio'] : '';
+    const match = /^data:([^;,]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(audioDataUrl);
+    if (!match) {
+      sendError(res, 400, 'Provide a multipart audio file, pulseId, or base64 audio data URL.');
+      return;
+    }
+    const mimeType = match[1].trim().toLowerCase();
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    const result = await transcribeAudioBuffer(buffer, mimeType, req.user!.uid, mode);
+    res.setHeader('X-STT-Cache', 'MISS');
+    res.json({
+      transcript: result.transcript,
+      language_code: result.languageCode,
+      mode: result.mode,
+      cached: false,
+    });
+  } catch (err) {
+    const status =
+      err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
+        ? err.status
+        : 400;
+    sendError(res, status, err instanceof Error ? err.message : 'Transcription failed.');
+  }
+};
+
+apiRouter.post('/transcribe', parseSttUpload, handleSttRoute);
+apiRouter.post('/stt', parseSttUpload, handleSttRoute);
+
+// POST /api/recap — stitched ~45s Sunday family radio recap scoped to authorized circle pulses.
+apiRouter.post('/recap', async (req: AuthRequest, res) => {
+  await handleRecapRequest(req, res, async () => {
+    const me = await getOrCreateUser(req);
+    const ctx = await getActiveCircleContext(me);
+    if (!ctx.circle) return [];
+
+    const memberRows = await db
+      .select({ id: members.id, name: members.name, tag: members.tag })
+      .from(members)
+      .where(eq(members.circleId, ctx.circle.id));
+    const memberNames = new Map(memberRows.map((m) => [m.id, `${m.name} (${m.tag})`]));
+
+    const rawRows = await db
+      .select()
+      .from(pulses)
+      .where(eq(pulses.circleId, ctx.circle.id))
+      .orderBy(desc(pulses.createdAt))
+      .limit(20);
+
+    return rawRows
+      .filter((p) => canViewPulse(p, me, ctx.myMember))
+      .map((p) => ({
+        from: (p.fromMemberId && memberNames.get(p.fromMemberId)) || (p.authorUserId === me.id ? 'You' : 'Family'),
+        text: p.transcript || p.body || '',
+      }))
+      .filter((entry) => entry.text.trim().length > 0);
+  });
+});
